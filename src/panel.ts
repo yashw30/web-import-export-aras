@@ -772,19 +772,6 @@ function exportName(): string {
     .replace(/[. ]+$/, "");
 }
 
-/** A folder named `base` inside `parent`, made new: when `base` exists the name gets -2, -3, ... so nothing is overwritten. */
-async function newFolder(parent: FsaDirectoryHandle, base: string): Promise<FsaDirectoryHandle> {
-  for (let attempt = 1; attempt < 1000; attempt += 1) {
-    const name = attempt === 1 ? base : `${base}-${attempt}`;
-    try {
-      await parent.getDirectoryHandle(name);
-    } catch {
-      return parent.getDirectoryHandle(name, { create: true });
-    }
-  }
-  throw new Error(`Could not find a free folder name for ${base}.`);
-}
-
 async function exportRun(signal: AbortSignal, everything: boolean): Promise<void> {
   const env = needEnvironment();
   const base = exportName() || `export-${env.database}-${stamp()}`;
@@ -826,7 +813,8 @@ async function exportRun(signal: AbortSignal, everything: boolean): Promise<void
       const mount: Record<string, Uint8Array> = {};
       for (const [path, bytes] of result.files) mount[`/${path}`] = bytes;
       tree.mount(mount);
-      const destination = await newFolder(target, base);
+      // a folder with this name from an earlier export is reused: files with the same names are replaced, nothing else is removed
+      const destination = await target.getDirectoryHandle(base, { create: true });
       const written = await commitToDirectory(tree, destination, { signal });
       log(`Wrote ${written.files} files into ${target.name}/${destination.name}.`);
     } else if (result.zip !== undefined) {
