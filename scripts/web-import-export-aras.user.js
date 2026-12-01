@@ -1,11 +1,22 @@
 // ==UserScript==
 // @name         Aras - Web Import Export (Main)
-// @namespace    web-import-export-aras
-// @version      1.2
-// @description  Export and import Aras packages from the Aras page. Ctrl+Shift+P opens it. Loads the latest build from GitHub.
-// @match        *://*/*
+// @namespace    power-tools
+// @match        *://*/*Client/*
 // @noframes
 // @grant        none
+// @version      1.3
+// @author       Yash Warunkshe
+// @description  Export and import Aras packages straight from the Aras page you are signed in to. No URL, database or password to type.
+// @key          Ctrl+Shift+P — open/close the Import/Export drawer
+// @usage        Press Ctrl+Shift+P on any Aras page (or click the blue tab on the right edge) to open the drawer. It connects by itself.
+// @usage        Export: tick whole packages, or open a package to pick an item type or single items. Save as a zip (Downloads) or to a folder. The export name box sets the zip or folder name.
+// @usage        Add from an open item: with the drawer open, each tab you select offers "Add to export" (or "Add to package…" if no package holds the item). Selections accumulate.
+// @usage        Import: select the .mf manifest (or a zip / folder), tick the packages, optionally merge, then Import selected packages.
+// @usage        Errors show as a card with the real cause on one line; the full server text is one click away.
+// @badge        Recommended
+// @group        Packages
+// @groupOrder   2
+// @order        1
 // ==/UserScript==
 
 // Installing this once is enough: the tool itself is fetched from the repo each time an Aras page opens.
