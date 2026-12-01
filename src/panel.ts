@@ -11,6 +11,7 @@ import {
   planImport,
 } from "import-export-libs-js/browser";
 import { explainFailure, isErrorLevel } from "./errors.js";
+import { explainNetworkFailure, normalizeTargetUrl, sameEnvironment } from "./target-url.js";
 import {
   type PackageElement,
   type Selection,
@@ -63,16 +64,19 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
 
 // Export and Import each keep their own status, errors and log (the elements marked `data-r` inside each tab), so one never shows
 // the other's. `area` is the tab a run started in.
-type Area = "export" | "import";
+type Area = "export" | "import" | "send";
 let area: Area = "export";
 const r = <T extends HTMLElement>(role: string, which: Area = area): T => {
   const element = root.querySelector<T>(`#tab-${which} [data-r="${role}"]`);
   if (element === null) throw new Error(`panel.html has no ${role} in ${which}`);
   return element;
 };
-const currentTab = (): Area => (root.querySelector<HTMLButtonElement>("[data-tab][aria-selected='true']")?.dataset.tab === "import" ? "import" : "export");
-const logs: Record<Area, string[]> = { export: [], import: [] };
-const errorCounts: Record<Area, number> = { export: 0, import: 0 };
+const currentTab = (): Area => {
+  const tab = root.querySelector<HTMLButtonElement>("[data-tab][aria-selected='true']")?.dataset.tab;
+  return tab === "import" || tab === "send" ? tab : "export";
+};
+const logs: Record<Area, string[]> = { export: [], import: [], send: [] };
+const errorCounts: Record<Area, number> = { export: 0, import: 0, send: 0 };
 // The log keeps only its last lines, so a very long run cannot fill the browser's memory.
 const MAX_LOG = 1500;
 const log = (text: string): void => {
@@ -327,6 +331,9 @@ const BUSY_BUTTONS = [
   "pick-export-folder",
   "import-pick-mf",
   "import-run",
+  "send-prepare",
+  "send-run",
+  "send-cancel",
 ];
 
 /**
@@ -737,6 +744,10 @@ function disconnect(): void {
   currentAbort?.abort();
   clearResults("export");
   clearResults("import");
+  clearResults("send");
+  forgetTargetPassword();
+  clearPrepared();
+  for (const id of ["send-url", "send-db", "send-user"]) $<HTMLInputElement>(id).value = "";
   for (const id of ["env-box", "work", "context", "disconnect", "import-box", "import-source", "import-mf"]) $(id).hidden = true;
   $("export-tree").replaceChildren();
   $("import-list").replaceChildren();
@@ -772,6 +783,15 @@ function exportName(): string {
     .replace(/[. ]+$/, "");
 }
 
+type ExportRequestBody = { packages: string[] } | { items: Array<{ type: string; id: string }> } | { allPackages: true };
+
+/** What the engine is asked to export for the current selection (whole packages, or single items), reading package contents as needed. */
+async function exportRequest(everything: boolean): Promise<ExportRequestBody> {
+  if (everything) return { allPackages: true };
+  for (const name of packagesNeedingContents(selection)) await loadContents(name);
+  return buildRequest(selection, contents);
+}
+
 async function exportRun(signal: AbortSignal, everything: boolean): Promise<void> {
   const env = needEnvironment();
   const base = exportName() || `export-${env.database}-${stamp()}`;
@@ -787,13 +807,7 @@ async function exportRun(signal: AbortSignal, everything: boolean): Promise<void
     if (target === undefined || !(await allowed(target, "readwrite"))) target = await chooseExportFolder();
   }
 
-  let request: { packages: string[] } | { items: Array<{ type: string; id: string }> } | { allPackages: true };
-  if (everything) {
-    request = { allPackages: true };
-  } else {
-    for (const name of packagesNeedingContents(selection)) await loadContents(name);
-    request = buildRequest(selection, contents);
-  }
+  const request = await exportRequest(everything);
 
   await withSession(env, async (worker, session) => {
     log(everything ? "Exporting all packages…" : `Exporting ${describeSelection(selection)}…`);
@@ -835,6 +849,159 @@ function downloadBytes(name: string, bytes: Uint8Array, type: string): void {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+// ------------------------------------------------------------------------------------------------------------ send
+
+/** A target environment as typed in the Send tab. The password lives in this object only, and in the field until it is cleared. */
+interface Target {
+  url: string;
+  database: string;
+  userName: string;
+  password: string;
+}
+
+/** What Preview exported and checked, waiting for the person's confirmation. */
+interface Prepared {
+  files: PackageFiles;
+  manifest: string;
+  packages: string[];
+  target: Target;
+  targetVersion: string;
+  merge: boolean;
+}
+let prepared: Prepared | undefined;
+
+function readTarget(env: Environment): Target {
+  const value = (id: string): string => $<HTMLInputElement>(id).value.trim();
+  const url = normalizeTargetUrl(value("send-url"));
+  const target: Target = { url, database: value("send-db"), userName: value("send-user"), password: $<HTMLInputElement>("send-pass").value };
+  if (target.database === "") throw new Error("Enter the target database.");
+  if (target.userName === "") throw new Error("Enter the target user name.");
+  if (target.password === "") throw new Error("Enter the target password.");
+  if (sameEnvironment(target, env)) throw new Error("The target is the environment this page is signed in to. Choose another environment or database.");
+  return target;
+}
+
+/** One login to the target with the typed credentials. Unlike the page's own session, this one is ours, so it is logged off at the end. */
+async function withTargetSession<T>(target: Target, work: (worker: EngineWorker, session: WorkerSession) => Promise<T>): Promise<T> {
+  const worker = createEngineWorker({ worker: workerUrl() });
+  currentWorker = worker;
+  try {
+    let session: WorkerSession;
+    try {
+      session = await worker.connect({
+        url: target.url,
+        database: target.database,
+        userName: target.userName,
+        password: target.password,
+        engine: "auto",
+        transport: createFetchTransport(),
+      });
+    } catch (error) {
+      // the plain cause, not the raw SOAP text: the run's error card parses a message that still holds a request and response
+      throw new Error(explainNetworkFailure(explainFailure(describeFailure(error)).summary, target.url));
+    }
+    log(`Connected to the target ${target.url} (${target.database}) as ${session.userName}; Aras ${session.serverVersionText}, engine ${session.engine}.`);
+    return await work(worker, session);
+  } finally {
+    await worker.dispose();
+    if (currentWorker === worker) currentWorker = undefined;
+  }
+}
+
+function clearPrepared(): void {
+  prepared = undefined;
+  $("send-preview").hidden = true;
+  $("send-preview-text").replaceChildren();
+}
+
+/** Forgets the typed password: it is held for the preview and the send only. */
+function forgetTargetPassword(): void {
+  $<HTMLInputElement>("send-pass").value = "";
+  if (prepared !== undefined) prepared.target.password = "";
+}
+
+function showSendSelection(): void {
+  $("send-selection").textContent = hasSelection(selection)
+    ? `To send: ${describeSelection(selection)} (from the Export tab).`
+    : "Nothing is ticked yet. Tick packages or items in the Export tab first.";
+}
+
+/** Checks the target login, exports the selection into memory, and shows what would be imported. Nothing is changed on the target. */
+async function prepareSend(signal: AbortSignal): Promise<void> {
+  const env = needEnvironment();
+  clearPrepared();
+  if (!hasSelection(selection)) throw new Error("Tick packages or items in the Export tab first.");
+  const target = readTarget(env);
+  const merge = $<HTMLInputElement>("send-merge").checked;
+  const request = await exportRequest(false);
+
+  setStatus("Signing in to the target…");
+  // first, so a wrong address or password fails before the export is run
+  const targetVersion = await withTargetSession(target, async (_worker, session) => `Aras ${session.serverVersionText}, as ${session.userName}`);
+
+  setStatus("Exporting from here…");
+  const exported = await withSession(env, async (worker, session) => {
+    log(`Exporting ${describeSelection(selection)}…`);
+    const result = await worker.exportPackages(session, {
+      ...request,
+      exportReferencedItems: $<HTMLInputElement>("send-referenced").checked,
+      ...callbacks(signal),
+    });
+    showSummary(result.summary);
+    if (result.summary.aborted) throw new DOMException("cancelled", "AbortError");
+    if (result.summary.messages.errors > 0) throw new Error("The export had errors, so nothing was prepared to send. See the errors above.");
+    return result.files;
+  });
+
+  const files: PackageFiles = {};
+  for (const [path, bytes] of exported) files[path] = bytes;
+  const manifests = manifestsIn(files);
+  const manifest = manifests[0];
+  if (manifest === undefined) throw new Error("The export produced no manifest (.mf), so there is nothing to send.");
+  const tree = new MemoryVfs(Object.fromEntries(Object.entries(files).map(([path, bytes]) => [`/${path}`, bytes.slice()])));
+  const plan = planImport({ source: tree, manifestPath: `/${manifest}` });
+  for (const warning of plan.warnings) log(`[warning] ${warning}`);
+  prepared = { files, manifest: `/${manifest}`, packages: plan.order, target, targetVersion, merge };
+
+  const text = $("send-preview-text");
+  text.replaceChildren(
+    make("div", "", `Send to ${target.database} at ${target.url}`),
+    make("div", "hint", `${targetVersion}${merge ? " · merge mode" : ""}`),
+    make("div", "", `${plan.order.length} package${plan.order.length === 1 ? "" : "s"}, ${Object.keys(files).length} files, in import order:`),
+    make("div", "hint", plan.order.join(", ")),
+    ...plan.warnings.map((warning) => make("div", "hint", `Warning: ${warning}`)),
+  );
+  $<HTMLButtonElement>("send-run").textContent = `Send to ${target.database}`;
+  $("send-preview").hidden = false;
+  setStatus("Ready: check the preview, then send.");
+}
+
+/** Imports the prepared files into the target. */
+async function sendRun(signal: AbortSignal): Promise<void> {
+  const job = prepared;
+  if (job === undefined) throw new Error("Preview first.");
+  // the password is used once more, then dropped whatever happens
+  const files = job.files;
+  try {
+    await withTargetSession(job.target, async (worker, session) => {
+      log(`Importing ${job.packages.join(", ")} into ${job.target.database}${job.merge ? " (merge mode)" : ""}…`);
+      const copy = Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, bytes.slice()]));
+      const result = await worker.importPackages(session, {
+        source: { files: copy },
+        manifestPath: job.manifest,
+        packages: job.packages,
+        ...(job.merge ? { merge: true } : {}),
+        ...callbacks(signal),
+      });
+      showSummary(result.summary);
+      if (result.summary.aborted) throw new DOMException("cancelled", "AbortError");
+    });
+  } finally {
+    forgetTargetPassword();
+    clearPrepared();
+  }
 }
 
 // ------------------------------------------------------------------------------------------------------------ import
@@ -1034,7 +1201,7 @@ export function start(shadow: ShadowRoot): PanelApi {
       }, 1500);
     });
   }
-  for (const which of ["export", "import"] as const) {
+  for (const which of ["export", "import", "send"] as const) {
     r(`log-download`, which).addEventListener("click", () =>
       downloadBytes(`aras-package-tools-${which}-${stamp()}.log`, new TextEncoder().encode(logs[which].join("\n")), "text/plain"),
     );
@@ -1102,6 +1269,13 @@ export function start(shadow: ShadowRoot): PanelApi {
   $("import-folder").addEventListener("change", () => void run("Reading the package", readFolderInput));
   $("import-mf").addEventListener("change", () => void run("Reading the manifest", async () => planSelectedManifest("package"), { clear: false }));
   $("import-run").addEventListener("click", () => void run("Import", importSelected));
+  $("send-prepare").addEventListener("click", () => void run("Preview", prepareSend));
+  $("send-run").addEventListener("click", () => void run("Send", sendRun));
+  $("send-cancel").addEventListener("click", () => {
+    forgetTargetPassword();
+    clearPrepared();
+    setStatus("Cancelled; the password was cleared.");
+  });
 
   for (const tab of root.querySelectorAll<HTMLButtonElement>("[data-tab]")) {
     tab.addEventListener("click", () => {
@@ -1109,6 +1283,7 @@ export function start(shadow: ShadowRoot): PanelApi {
         other.setAttribute("aria-selected", String(other === tab));
         $(`tab-${other.dataset.tab}`).hidden = other !== tab;
       }
+      if (tab.dataset.tab === "send") showSendSelection();
     });
   }
   

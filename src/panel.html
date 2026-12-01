@@ -15,6 +15,7 @@
       <div class="tabs" role="tablist">
         <button type="button" role="tab" data-tab="export" aria-selected="true">Export</button>
         <button type="button" role="tab" data-tab="import" aria-selected="false">Import</button>
+        <button type="button" role="tab" data-tab="send" aria-selected="false">Send</button>
       </div>
 
       <!-- ===================================================================== export -->
@@ -87,6 +88,47 @@
           <div class="row">
             <button id="import-run" type="button" class="primary">Import selected packages</button>
             <button type="button" class="abort-btn" disabled>Abort</button>
+          </div>
+        </div>
+
+        <div data-r="results" hidden>
+        <div class="row statusrow">
+          <span data-r="spin" class="spinner" hidden></span>
+          <span data-r="status" class="status" role="status"></span>
+        </div>
+        <progress data-r="progress" max="100" value="0" hidden></progress>
+        <div data-r="errors" class="errors" aria-live="polite"></div>
+        <details open>
+          <summary>Log</summary>
+          <pre data-r="log" class="log" aria-label="Log"></pre>
+          <button data-r="log-download" type="button">Download log</button>
+        </details>
+        </div>
+      </section>
+
+      <!-- ===================================================================== send -->
+      <section id="tab-send" hidden>
+        <p class="hint">Sends what is ticked in the Export tab to another environment: it is exported from here and imported there, with a preview you confirm first.</p>
+        <p id="send-selection" class="hint"></p>
+        <fieldset>
+          <legend>Target environment</legend>
+          <input id="send-url" type="text" placeholder="Server address, e.g. http://host/PROJECT" autocomplete="off" spellcheck="false" />
+          <input id="send-db" type="text" placeholder="Database" autocomplete="off" spellcheck="false" />
+          <input id="send-user" type="text" placeholder="User name" autocomplete="off" spellcheck="false" />
+          <input id="send-pass" type="password" placeholder="Password (kept in memory only)" autocomplete="new-password" />
+        </fieldset>
+        <label class="inline"><input type="checkbox" id="send-referenced" /> Also send the items these refer to</label>
+        <label class="inline"><input type="checkbox" id="send-merge" /> Merge: update items that already exist instead of skipping them</label>
+        <div class="row">
+          <button id="send-prepare" type="button" class="primary">Preview</button>
+          <button type="button" class="abort-btn" disabled>Abort</button>
+        </div>
+
+        <div id="send-preview" class="ctx" hidden>
+          <div id="send-preview-text"></div>
+          <div class="tools">
+            <button id="send-run" type="button" class="primary">Send</button>
+            <button id="send-cancel" type="button">Cancel</button>
           </div>
         </div>
 

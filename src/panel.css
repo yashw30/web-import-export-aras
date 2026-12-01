@@ -12,11 +12,11 @@ h1 { font-size: 16px; margin: 0 0 4px; }
 .hint { color: var(--muted); margin: 4px 0 8px; }
 code { font-size: 12px; }
 a { color: var(--accent); }
-button, input[type="search"], input[type="text"], select { font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; }
+button, input[type="search"], input[type="text"], input[type="password"], select { font: inherit; padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: 0.5; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-input[type="search"], input[type="text"], select { width: 100%; box-sizing: border-box; }
+input[type="search"], input[type="text"], input[type="password"], select { width: 100%; box-sizing: border-box; }
 .row { display: flex; gap: var(--gap); align-items: center; margin: var(--gap) 0; flex-wrap: wrap; }
 .row input[type="search"] { flex: 1; }
 .env { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; word-break: break-all; }
@@ -95,3 +95,5 @@ progress[hidden] { display: block; visibility: hidden; }
 .exportrow button { flex: none; }
 
 .build { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; }
+
+#tab-send fieldset input[type="text"], #tab-send fieldset input[type="password"] { margin: 3px 0; }
