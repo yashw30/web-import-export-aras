@@ -395,6 +395,22 @@ export function isPackagedType(itemType: string): boolean | null {
   }
 }
 
+/** Creates an empty package definition with the given name (through the client's IOM, with the signed-in user's rights). */
+export function createPackage(name: string): { ok: true } | { error: string } | null {
+  const aras = (window as unknown as { aras?: Aras }).aras;
+  if (aras === undefined || typeof aras.newIOMInnovator !== "function") return null;
+  try {
+    const innovator = aras.newIOMInnovator();
+    const created = innovator.newItem("PackageDefinition", "add");
+    created.setProperty("name", name);
+    const made = created.apply();
+    if (made.isError()) return { error: String(made.getErrorString()) };
+    return { ok: true };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /**
  * Adds an item to a package definition the way the Aras client records it: a PackageElement under the package's PackageGroup
  * for the item's type (the group is made when the package has none for that type). Read and written through the client's own IOM,
