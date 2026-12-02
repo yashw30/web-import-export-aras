@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { buildRequest, describeSelection, emptySelection, filterElements, groupByType, packagesNeedingContents, type PackageElement } from "./export-select.js";
+import {
+  buildRequest,
+  describeSelection,
+  elementKey,
+  emptySelection,
+  filterElements,
+  groupByType,
+  packageState,
+  packagesNeedingContents,
+  selectPackage,
+  splitPackage,
+  type PackageElement,
+} from "./export-select.js";
 
 const els: PackageElement[] = [
   { type: "Method", id: "M2", name: "sg_b" },
@@ -55,5 +67,35 @@ describe("export selection", () => {
     selection.packages.add("p");
     selection.items.set("Method:M1", els[2] as PackageElement);
     expect(describeSelection(selection)).toBe("1 package and 1 item");
+  });
+});
+
+describe("whole package and its children", () => {
+  it("ticking a package drops its loose items, so it counts once", () => {
+    const sel = emptySelection();
+    sel.items.set(elementKey(els[0]!), els[0]!);
+    selectPackage(sel, "P", els);
+    expect([...sel.packages]).toEqual(["P"]);
+    expect(sel.items.size).toBe(0);
+    expect(packageState(sel, "P", els)).toBe("all");
+  });
+
+  it("unticking one child splits the package into the other items", () => {
+    const sel = emptySelection();
+    selectPackage(sel, "P", els);
+    splitPackage(sel, "P", els);
+    sel.items.delete(elementKey(els[1]!));
+    expect(sel.packages.size).toBe(0);
+    expect(sel.items.size).toBe(2);
+    expect(packageState(sel, "P", els)).toBe("some");
+    expect(buildRequest(sel, new Map())).toEqual({ items: [{ type: "Method", id: "M2" }, { type: "Method", id: "M1" }] });
+  });
+
+  it("split does nothing for a package that is not ticked, and an unknown one shows empty", () => {
+    const sel = emptySelection();
+    splitPackage(sel, "P", els);
+    expect(sel.items.size).toBe(0);
+    expect(packageState(sel, "P", undefined)).toBe("none");
+    expect(packageState(sel, "P", els)).toBe("none");
   });
 });

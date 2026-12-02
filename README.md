@@ -14,7 +14,7 @@ To publish a new version: `npm run build`, then commit and push `output/compiled
 
 ## What it does
 
-- **Connects by itself** to the Aras tab it is in (server address, database and the session's access token). Each browser tab has its own drawer, so two Aras servers never mix. **Disconnect** clears everything the drawer holds.
+- **Connects by itself** to the Aras tab it is in (server address, database and the session's access token). Each browser tab has its own drawer, so two Aras servers never mix.
 - **Export:** tick whole packages, or open a package to pick an item type or single items; filter by name; **All** ticks every package shown. Save to a folder (the picker opens in Downloads the first time and the choice is remembered) or as a zip. The **export name** box next to Export sets the zip or folder name; exporting again under a name that already exists reuses that folder and replaces its files (other files in it are left alone). Optionally also export the items the selection refers to.
 - **Open item:** Ctrl+Shift+P opens the tool when it is closed and closes it when it is open. While the tool is open, each tab you select asks (once the tab has finished loading) whether to add its item to the export: **Add to export** keeps everything ticked before, so opening four tabs and adding each exports those four items together. An item no package holds offers **Add to package…** instead. With the tool closed nothing pops up.
 - **Import:** pick the `.mf` manifest (the first time you also allow its folder or a parent of it; later manifests inside it need one click). A zip or a folder works too. Folder names are matched to the manifest's letter case. Tick the packages, optional merge mode, **Import selected packages**.

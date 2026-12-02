@@ -44,6 +44,31 @@ export function filterElements(elements: readonly PackageElement[], text: string
   return elements.filter((element) => (type === "" || element.type === type) && (needle === "" || element.name.toLowerCase().includes(needle)));
 }
 
+/**
+ * Ticks a whole package. Loose items of it (when its contents are known) are dropped: the package already covers them, and the
+ * summary then counts the package alone.
+ */
+export function selectPackage(selection: Selection, name: string, elements?: readonly PackageElement[]): void {
+  selection.packages.add(name);
+  for (const element of elements ?? []) selection.items.delete(elementKey(element));
+}
+
+/**
+ * Turns a whole package into its items, so that one of them can be unticked. The package leaves the selection and each of its
+ * elements is selected on its own. Does nothing when the package is not ticked as a whole.
+ */
+export function splitPackage(selection: Selection, name: string, elements: readonly PackageElement[]): void {
+  if (!selection.packages.delete(name)) return;
+  for (const element of elements) selection.items.set(elementKey(element), element);
+}
+
+/** How a package's box shows: ticked (whole), partly (some of its items), or empty. Partly needs the contents. */
+export function packageState(selection: Selection, name: string, elements: readonly PackageElement[] | undefined): "all" | "some" | "none" {
+  if (selection.packages.has(name)) return "all";
+  if (elements === undefined) return "none";
+  return elements.some((element) => selection.items.has(elementKey(element))) ? "some" : "none";
+}
+
 /** True when the selection asks for anything at all. */
 export const hasSelection = (selection: Selection): boolean => selection.packages.size > 0 || selection.items.size > 0;
 

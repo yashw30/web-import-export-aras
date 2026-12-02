@@ -22,7 +22,10 @@ import {
   filterElements,
   groupByType,
   hasSelection,
+  packageState,
   packagesNeedingContents,
+  selectPackage,
+  splitPackage,
 } from "./export-select.js";
 import {
   type PackageFiles,
@@ -324,8 +327,6 @@ let currentAbort: AbortController | undefined;
 let currentWorker: EngineWorker | undefined;
 
 const BUSY_BUTTONS = [
-  "connect",
-  "disconnect",
   "export-run",
   "export-reload",
   "pick-export-folder",
@@ -507,10 +508,14 @@ function renderTree(): void {
         }
         renderTree();
       }),
-      checkbox(selection.packages.has(name), false, (on) => {
-        if (on) selection.packages.add(name);
-        else selection.packages.delete(name);
-        updateSummary();
+      checkbox(packageState(selection, name, elements) === "all", packageState(selection, name, elements) === "some", (on) => {
+        if (on) selectPackage(selection, name, elements);
+        else {
+          selection.packages.delete(name);
+          // a package shown as partly ticked, unticked: its loose items go too
+          for (const element of elements ?? []) selection.items.delete(elementKey(element));
+        }
+        renderTree(); // the boxes below follow the package
       }, `Export package ${name}`),
       make("span", "", name),
     );
@@ -533,7 +538,8 @@ function renderTree(): void {
     const listed = matching.length === 0 && nameMatches ? elements : matching;
     for (const [type, list] of groupByType(listed)) {
       const typeKey = `${name}|${type}`;
-      const selectedCount = list.filter((element) => selection.items.has(elementKey(element))).length;
+      const wholePackage = selection.packages.has(name);
+      const selectedCount = wholePackage ? list.length : list.filter((element) => selection.items.has(elementKey(element))).length;
       const typeWrap = make("div", "twrap");
       const typeRow = make("div", "node");
       const typeOpen = expandedTypes.has(typeKey) || (needle !== "" && !nameMatches);
@@ -544,6 +550,8 @@ function renderTree(): void {
           renderTree();
         }),
         checkbox(selectedCount === list.length, selectedCount > 0 && selectedCount < list.length, (on) => {
+          // unticking inside a whole package: the package becomes its items, minus the ones unticked
+          splitPackage(selection, name, elements);
           for (const element of list) {
             if (on) selection.items.set(elementKey(element), element);
             else selection.items.delete(elementKey(element));
@@ -566,7 +574,8 @@ function renderTree(): void {
         itemRow.append(
           // the room a toggle takes on a type row, so the item's box sits one level in from its type's box
           make("span", "spacer"),
-          checkbox(selection.items.has(elementKey(element)), false, (on) => {
+          checkbox(wholePackage || selection.items.has(elementKey(element)), false, (on) => {
+            splitPackage(selection, name, elements);
             if (on) selection.items.set(elementKey(element), element);
             else selection.items.delete(elementKey(element));
             updateSummary();
@@ -617,8 +626,6 @@ async function connect(): Promise<void> {
   showEnvironment(env);
   log(`Found the Aras client: ${env.url}, database ${env.database}.`);
   $("work").hidden = false;
-  $("connect").hidden = true;
-  $("disconnect").hidden = false;
   if (!same) await readPackageList(env);
   try {
     await applyOpenItem(env);
@@ -728,30 +735,6 @@ async function applyOpenItem(env: Environment): Promise<void> {
     button("No", false, close),
   );
   box.replaceChildren(text, tools);
-}
-
-function disconnect(): void {
-  environment = undefined;
-  packageNames = [];
-  contents.clear();
-  selection.packages.clear();
-  selection.items.clear();
-  expandedPackages.clear();
-  expandedTypes.clear();
-  importFiles = undefined;
-  importManifest = "";
-  loading.clear();
-  currentAbort?.abort();
-  clearResults("export");
-  clearResults("import");
-  clearResults("send");
-  forgetTargetPassword();
-  clearPrepared();
-  for (const id of ["send-url", "send-db", "send-user"]) $<HTMLInputElement>(id).value = "";
-  for (const id of ["env-box", "work", "context", "disconnect", "import-box", "import-source", "import-mf"]) $(id).hidden = true;
-  $("export-tree").replaceChildren();
-  $("import-list").replaceChildren();
-  $("connect").hidden = false;
 }
 
 // ------------------------------------------------------------------------------------------------------------ export
@@ -1153,6 +1136,8 @@ export interface PanelApi {
   refresh(): void;
   promptOpenItem(): void;
   clearPrompt(): void;
+  /** The drawer was closed: forget the typed target password and any preview waiting for confirmation. */
+  clearSecrets(): void;
 }
 export function start(shadow: ShadowRoot): PanelApi {
   root = shadow;
@@ -1170,8 +1155,6 @@ export function start(shadow: ShadowRoot): PanelApi {
   // ------------------------------------------------------------------------------------------------------------- wiring
 
   
-  $("connect").addEventListener("click", () => void run("Connecting", () => connect()));
-  $("disconnect").addEventListener("click", disconnect);
   // Opened by the shortcut: connect at once.
   let startupNote = "";
   void run(
@@ -1316,6 +1299,10 @@ export function start(shadow: ShadowRoot): PanelApi {
     clearPrompt() {
       promptToken += 1;
       $("context").hidden = true;
+    },
+    clearSecrets() {
+      forgetTargetPassword();
+      clearPrepared();
     },
   };
 }

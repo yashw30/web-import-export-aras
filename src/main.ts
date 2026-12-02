@@ -54,6 +54,7 @@ function open(): void {
 }
 
 function close(): void {
+  panel?.clearSecrets();
   if (host !== undefined) host.style.display = "none";
   if (launcher !== undefined) launcher.style.display = "block";
 }
