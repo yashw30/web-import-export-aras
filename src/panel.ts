@@ -613,6 +613,38 @@ function renderTree(): void {
 
 // ------------------------------------------------------------------------------------------------------------ connect
 
+// ------------------------------------------------------------------------------------- when this environment was last exported
+
+const lastExportKey = (env: Environment): string => `web-import-export-aras:last-export:${env.url}|${env.database}`;
+
+function readLastExport(env: Environment): number | undefined {
+  try {
+    const value = Number(localStorage.getItem(lastExportKey(env)));
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Remembers an export that finished: its start, so a change saved while it ran is offered again rather than missed. */
+function rememberLastExport(env: Environment, startedAt: number): void {
+  try {
+    localStorage.setItem(lastExportKey(env), String(startedAt));
+  } catch {
+    // the shortcut is a convenience only
+  }
+  showLastExport(env);
+}
+
+/** The "since the last export" choice shows once this environment has been exported from, with that time. */
+function showLastExport(env: Environment): void {
+  const option = $("export-changed").querySelector<HTMLOptionElement>('option[value="last-export"]');
+  if (option === null) return;
+  const at = readLastExport(env);
+  option.hidden = at === undefined;
+  if (at !== undefined) option.textContent = `Changed since the last export (${new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
+}
+
 /** Reads "Changed since" and shows only the packages and items changed after it (or everything again for "any time"). */
 async function applyChangedFilter(): Promise<void> {
   const choice = $<HTMLSelectElement>("export-changed").value;
@@ -627,7 +659,12 @@ async function applyChangedFilter(): Promise<void> {
     renderTree();
     return;
   }
-  const sinceMs = choice === "custom" ? new Date(since.value).getTime() : Date.now() - Number(choice);
+  const sinceMs =
+    choice === "custom"
+      ? new Date(since.value).getTime()
+      : choice === "last-export"
+        ? (readLastExport(needEnvironment()) ?? Number.NaN)
+        : Date.now() - Number(choice);
   if (Number.isNaN(sinceMs)) {
     changed = undefined;
     note.hidden = false;
@@ -700,6 +737,7 @@ async function connect(): Promise<void> {
   const same = environment !== undefined && environment.url === env.url && environment.database === env.database && packageNames.length > 0;
   environment = env;
   showEnvironment(env);
+  showLastExport(env);
   log(`Found the Aras client: ${env.url}, database ${env.database}.`);
   $("work").hidden = false;
   if (!same) await readPackageList(env);
@@ -866,6 +904,7 @@ async function exportRun(signal: AbortSignal, everything: boolean): Promise<void
     if (target === undefined || !(await allowed(target, "readwrite"))) target = await chooseExportFolder();
   }
 
+  const startedAt = Date.now();
   const request = await exportRequest(everything);
 
   await withSession(env, async (worker, session) => {
@@ -896,6 +935,8 @@ async function exportRun(signal: AbortSignal, everything: boolean): Promise<void
     } else {
       log("The export produced no files.");
     }
+    if (result.summary.result === "success") rememberLastExport(env, startedAt);
+    else log("The export had errors, so it is not remembered as the last export.");
   });
 }
 
