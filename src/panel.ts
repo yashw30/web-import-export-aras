@@ -641,8 +641,10 @@ function showLastExport(env: Environment): void {
   const option = $("export-changed").querySelector<HTMLOptionElement>('option[value="last-export"]');
   if (option === null) return;
   const at = readLastExport(env);
-  option.hidden = at === undefined;
-  if (at !== undefined) option.textContent = `Changed since the last export (${new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
+  option.textContent =
+    at === undefined
+      ? "Changed: since last export (none yet)"
+      : `Changed: since last export (${new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
 }
 
 /** Reads "Changed since" and shows only the packages and items changed after it (or everything again for "any time"). */
@@ -668,7 +670,7 @@ async function applyChangedFilter(): Promise<void> {
   if (Number.isNaN(sinceMs)) {
     changed = undefined;
     note.hidden = false;
-    note.textContent = "Pick the date and time to look from.";
+    note.textContent = choice === "last-export" ? "No export has been recorded for this environment yet. Export once, then this shows what changed after it." : "Pick the date and time to look from.";
     renderTree();
     return;
   }
