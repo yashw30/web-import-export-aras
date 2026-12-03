@@ -658,9 +658,10 @@ async function applyChangedFilter(): Promise<void> {
   note.hidden = false;
   note.textContent =
     answer.changed.length === 0
-      ? `Nothing in any package changed since ${answer.cutoff.replace("T", " ")} (server time).`
-      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${byPackage.size} package${byPackage.size === 1 ? "" : "s"} changed since ${answer.cutoff.replace("T", " ")} (server time). Tick packages to export just those items.`;
+      ? `Nothing in any package changed since ${answer.cutoff.replace("T", " ")} (your time).`
+      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${byPackage.size} package${byPackage.size === 1 ? "" : "s"} changed since ${answer.cutoff.replace("T", " ")} (your time). Tick packages to export just those items.`;
   log(`Changed since ${answer.cutoff}: ${seen.size} items in ${byPackage.size} packages.`);
+  for (const line of answer.notes) log(line);
   renderTree();
 }
 

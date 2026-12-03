@@ -405,25 +405,33 @@ export interface ChangedElement {
 
 /**
  * The packaged items that were modified at or after `sinceMs` (milliseconds since 1970). Every PackageElement is read once, then
- * for each item type the items modified since then are asked for and matched to the elements by id (`config_id` or `id`).
- * `cutoff` says the time that was asked for, in the form the server compares (the client's own conversion to the server's time
- * when it has one, else UTC), so the panel can show it.
+ * for each item type the items modified within a generous window before that time are asked for and matched to the elements by id
+ * (`config_id` or `id`). The server's date strings are turned into the user's own time with the Aras client's `convertFromNeutral`
+ * (what its grids do), and only then compared with `sinceMs`, so the server's time zone never has to be guessed. `notes` says what
+ * went wrong for a type (it is skipped) and which change was the newest, to make a surprising result explainable.
  */
-export function listChangedElements(sinceMs: number): { changed: ChangedElement[]; cutoff: string } | { error: string } | null {
+export function listChangedElements(sinceMs: number): { changed: ChangedElement[]; cutoff: string; notes: string[] } | { error: string } | null {
   const aras = (window as unknown as { aras?: Aras }).aras;
   if (aras === undefined || typeof aras.newIOMInnovator !== "function") return null;
   try {
-    const when = new Date(sinceMs);
     const two = (value: number): string => String(value).padStart(2, "0");
-    const local = `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}:${two(when.getSeconds())}`;
-    let cutoff = "";
-    try {
-      const neutral: unknown = aras.convertToNeutral?.(local, "date", "yyyy-MM-dd HH:mm:ss");
-      if (typeof neutral === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(neutral)) cutoff = neutral.slice(0, 19);
-    } catch {
-      // the client's conversion is not there: UTC below
-    }
-    if (cutoff === "") cutoff = when.toISOString().slice(0, 19);
+    const show = (when: Date): string =>
+      `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}:${two(when.getSeconds())}`;
+    const cutoff = show(new Date(sinceMs));
+    const notes: string[] = [];
+    // the server's string (neutral) as a time: the client's own conversion to the user's time, else read as UTC
+    const toMs = (neutral: string): number => {
+      try {
+        const local: unknown = aras.convertFromNeutral?.(neutral, "date", "yyyy-MM-dd HH:mm:ss");
+        const match = typeof local === "string" ? /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(local) : null;
+        if (match !== null) return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6])).getTime();
+      } catch {
+        // below
+      }
+      return Date.parse(`${neutral.slice(0, 19)}Z`);
+    };
+    // 36 hours before `since`, as the server's strings might read in any time zone: a window, filtered exactly afterwards
+    const bound = new Date(sinceMs - 36 * 3600 * 1000).toISOString().slice(0, 19);
 
     const innovator = aras.newIOMInnovator();
     const all = innovator.newItem("PackageElement", "get");
@@ -431,7 +439,7 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
     const result = all.apply();
     if (result.isError()) {
       const code = typeof result.getErrorCode === "function" ? String(result.getErrorCode()) : "";
-      return code === "0" ? { changed: [], cutoff } : { error: String(result.getErrorString()) };
+      return code === "0" ? { changed: [], cutoff, notes } : { error: String(result.getErrorString()) };
     }
     const byType = new Map<string, Map<string, Array<{ package: string; name: string }>>>();
     const count = Number(result.getItemCount());
@@ -453,33 +461,46 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
       if (list === undefined) ids.set(id, [entry]);
       else list.push(entry);
     }
+    notes.push(`${count} package entries of ${byType.size} item types.`);
 
     const changed: ChangedElement[] = [];
+    let newest = "";
     for (const [type, ids] of byType) {
       try {
-        const query = innovator.newItem(type, "get");
-        query.setAttribute("select", "id,config_id,modified_on");
-        query.setProperty("modified_on", cutoff);
-        query.setPropertyCondition("modified_on", "gt");
-        const found = query.apply();
-        if (found.isError()) continue; // none of this type changed, or the type cannot be read
+        const ask = (select: string) => {
+          const query = innovator.newItem(type, "get");
+          query.setAttribute("select", select);
+          query.setProperty("modified_on", bound);
+          query.setPropertyCondition("modified_on", "gt");
+          return query.apply();
+        };
+        let found = ask("id,config_id,modified_on");
+        if (found.isError() && String(found.getErrorCode?.()) !== "0") found = ask("id,modified_on");
+        if (found.isError()) {
+          if (String(found.getErrorCode?.()) !== "0") notes.push(`${type}: ${String(found.getErrorString()).slice(0, 120)}`);
+          continue;
+        }
         const n = Number(found.getItemCount());
         for (let i = 0; i < n; i += 1) {
           const item = found.getItemByIndex(i);
           const modified = String(item.getProperty("modified_on") ?? "");
+          if (modified === "") continue;
+          const at = toMs(modified);
+          if (Number.isNaN(at)) continue;
           for (const key of [String(item.getProperty("config_id") ?? ""), String(item.getID())]) {
             const hits = ids.get(key);
             if (hits === undefined) continue;
-            for (const hit of hits) changed.push({ package: hit.package, type, id: key, name: hit.name, modified });
-            ids.delete(key); // matched by one of its two ids; not again by the other
+            if (modified > newest) newest = modified;
+            if (at >= sinceMs) for (const hit of hits) changed.push({ package: hit.package, type, id: key, name: hit.name, modified });
             break;
           }
         }
-      } catch {
-        // that type is skipped; the others still count
+      } catch (error) {
+        notes.push(`${type}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    return { changed, cutoff };
+    if (newest !== "") notes.push(`Newest packaged change seen: ${newest} (server) = ${show(new Date(toMs(newest)))} (your time).`);
+    return { changed, cutoff, notes };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
