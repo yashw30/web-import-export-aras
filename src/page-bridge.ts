@@ -465,6 +465,7 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
 
     const changed: ChangedElement[] = [];
     let newest = "";
+    const unpackaged: string[] = [];
     for (const [type, ids] of byType) {
       try {
         const ask = (select: string) => {
@@ -474,7 +475,8 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
           query.setPropertyCondition("modified_on", "gt");
           return query.apply();
         };
-        let found = ask("id,config_id,modified_on");
+        let found = ask("id,config_id,modified_on,keyed_name");
+        if (found.isError() && String(found.getErrorCode?.()) !== "0") found = ask("id,config_id,modified_on");
         if (found.isError() && String(found.getErrorCode?.()) !== "0") found = ask("id,modified_on");
         if (found.isError()) {
           if (String(found.getErrorCode?.()) !== "0") notes.push(`${type}: ${String(found.getErrorString()).slice(0, 120)}`);
@@ -487,18 +489,23 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
           if (modified === "") continue;
           const at = toMs(modified);
           if (Number.isNaN(at)) continue;
+          let matched = false;
           for (const key of [String(item.getProperty("config_id") ?? ""), String(item.getID())]) {
             const hits = ids.get(key);
             if (hits === undefined) continue;
+            matched = true;
             if (modified > newest) newest = modified;
             if (at >= sinceMs) for (const hit of hits) changed.push({ package: hit.package, type, id: key, name: hit.name, modified });
             break;
           }
+          // changed since, but no package lists it: say so (a package only exports what it lists)
+          if (!matched && at >= sinceMs && unpackaged.length < 12) unpackaged.push(`${type} "${String(item.getProperty("keyed_name") ?? item.getID())}" (${modified})`);
         }
       } catch (error) {
         notes.push(`${type}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    if (unpackaged.length > 0) notes.push(`Changed since then, but in no package: ${unpackaged.join("; ")}.`);
     if (newest !== "") notes.push(`Newest packaged change seen: ${newest} (server) = ${show(new Date(toMs(newest)))} (your time).`);
     return { changed, cutoff, notes };
   } catch (error) {
