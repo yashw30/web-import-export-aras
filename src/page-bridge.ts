@@ -406,8 +406,8 @@ export interface ChangedElement {
 /**
  * The packaged items that were modified at or after `sinceMs` (milliseconds since 1970). Every PackageElement is read once, then
  * for each item type the items modified within a generous window before that time are asked for and matched to the elements by id
- * (`config_id` or `id`). The server's date strings are turned into the user's own time with the Aras client's `convertFromNeutral`
- * (what its grids do), and only then compared with `sinceMs`, so the server's time zone never has to be guessed. `notes` says what
+ * (`config_id` or `id`). The server's date strings are turned into the user's own time by the offset the Aras client reports
+ * (corporate to local), and only then compared with `sinceMs`, so the server's time zone never has to be guessed. `notes` says what
  * went wrong for a type (it is skipped) and which change was the newest, to make a surprising result explainable.
  */
 export function listChangedElements(sinceMs: number): { changed: ChangedElement[]; cutoff: string; notes: string[] } | { error: string } | null {
@@ -419,16 +419,23 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
       `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}:${two(when.getSeconds())}`;
     const cutoff = show(new Date(sinceMs));
     const notes: string[] = [];
-    // the server's string (neutral) as a time: the client's own conversion to the user's time, else read as UTC
-    const toMs = (neutral: string): number => {
+    // The server's strings (neutral) are in the corporate time zone, which is not UTC and not the user's. The client says how far the
+    // user's time is from it (`getCorporateToLocalOffset`, minutes, local = corporate - offset): the string is moved by that to the
+    // user's wall clock, then read as the browser's local time. Without that call the string is read as UTC.
+    const corporateOffset: unknown = (() => {
       try {
-        const local: unknown = aras.convertFromNeutral?.(neutral, "date", "yyyy-MM-dd HH:mm:ss");
-        const match = typeof local === "string" ? /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(local) : null;
-        if (match !== null) return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6])).getTime();
+        return aras.getCorporateToLocalOffset?.();
       } catch {
-        // below
+        return undefined;
       }
-      return Date.parse(`${neutral.slice(0, 19)}Z`);
+    })();
+    const toMs = (neutral: string): number => {
+      const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/.exec(neutral);
+      if (match === null) return Number.NaN;
+      const fields = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6]));
+      if (typeof corporateOffset !== "number" || Number.isNaN(corporateOffset)) return fields;
+      const wall = fields - corporateOffset * 60000; // the user's wall clock, written as if it were UTC
+      return wall + new Date(wall).getTimezoneOffset() * 60000;
     };
     // 36 hours before `since`, as the server's strings might read in any time zone: a window, filtered exactly afterwards
     const bound = new Date(sinceMs - 36 * 3600 * 1000).toISOString().slice(0, 19);
