@@ -37,7 +37,7 @@ import {
   stripTopFolder,
 } from "./import-prep.js";
 import { addToPackageFlow } from "./add-to-package.js";
-import { type OpenItem, type PageInfo, type TokenResult, findElementsByName, findPackagesOf, listPackageContents, listPackages, probeAras, readOpenItem, readToken } from "./page-bridge.js";
+import { type OpenItem, type PageInfo, type TokenResult, findElementsByName, findPackagesOf, listChangedElements, listPackageContents, listPackages, probeAras, readOpenItem, readToken } from "./page-bridge.js";
 import { workerUrl } from "./worker-url.js";
 
 /**
@@ -395,21 +395,35 @@ const searchScope = (): Scope => {
   return value === "packages" || value === "items" ? value : "all";
 };
 
+/** While "Changed since" is on: the items changed in each package (only packages with one are shown). Otherwise `undefined`. */
+let changed: Map<string, PackageElement[]> | undefined;
+
+/** The elements the tree shows for a package: the changed ones while that filter is on, else the package's whole contents. */
+const elementsOf = (name: string): PackageElement[] | undefined => (changed === undefined ? contents.get(name) : (changed.get(name) ?? []));
+
+/** A package's box: with the changed filter it ticks the changed items one by one (not the whole package, which holds more). */
+function boxState(name: string, elements: readonly PackageElement[] | undefined): "all" | "some" | "none" {
+  if (changed === undefined || elements === undefined) return packageState(selection, name, elements);
+  const ticked = elements.filter((element) => selection.items.has(elementKey(element))).length;
+  return ticked === 0 ? "none" : ticked === elements.length ? "all" : "some";
+}
+
 function shownPackages(): string[] {
   const filter = $<HTMLInputElement>("export-filter").value;
   const needle = filter.trim().toLowerCase();
   const scope = searchScope();
   return packageNames.filter((name) => {
+    if (changed !== undefined && !changed.has(name)) return false;
     if (needle === "") return true;
     if (scope !== "items" && name.toLowerCase().includes(needle)) return true;
-    const elements = contents.get(name);
+    const elements = elementsOf(name);
     return scope !== "packages" && elements !== undefined && filterElements(elements, filter).length > 0;
   });
 }
 
 function updateSummary(): void {
   const shown = shownPackages();
-  const ticked = shown.filter((name) => selection.packages.has(name)).length;
+  const ticked = shown.filter((name) => boxState(name, elementsOf(name)) === "all").length;
   const all = $<HTMLInputElement>("select-all");
   all.checked = shown.length > 0 && ticked === shown.length;
   all.indeterminate = ticked > 0 && ticked < shown.length;
@@ -481,7 +495,8 @@ function renderTree(): void {
   let shown = 0;
 
   for (const name of packageNames) {
-    const elements = contents.get(name);
+    if (changed !== undefined && !changed.has(name)) continue;
+    const elements = elementsOf(name);
     const scope = searchScope();
     const nameMatches = needle === "" || (scope !== "items" && name.toLowerCase().includes(needle));
     const itemMatches = needle !== "" && scope !== "packages" && elements !== undefined && filterElements(elements, filter).length > 0;
@@ -496,7 +511,7 @@ function renderTree(): void {
         if (expandedPackages.has(name)) expandedPackages.delete(name);
         else {
           expandedPackages.add(name);
-          if (!contents.has(name) && !loading.has(name)) {
+          if (changed === undefined && !contents.has(name) && !loading.has(name)) {
             loading.add(name);
             void loadContents(name)
               .catch((error: unknown) => addErrorCard(error instanceof Error ? error.message : String(error)))
@@ -508,8 +523,13 @@ function renderTree(): void {
         }
         renderTree();
       }),
-      checkbox(packageState(selection, name, elements) === "all", packageState(selection, name, elements) === "some", (on) => {
-        if (on) selectPackage(selection, name, elements);
+      checkbox(boxState(name, elements) === "all", boxState(name, elements) === "some", (on) => {
+        if (changed !== undefined) {
+          for (const element of elements ?? []) {
+            if (on) selection.items.set(elementKey(element), element);
+            else selection.items.delete(elementKey(element));
+          }
+        } else if (on) selectPackage(selection, name, elements);
         else {
           selection.packages.delete(name);
           // a package shown as partly ticked, unticked: its loose items go too
@@ -593,6 +613,57 @@ function renderTree(): void {
 
 // ------------------------------------------------------------------------------------------------------------ connect
 
+/** Reads "Changed since" and shows only the packages and items changed after it (or everything again for "any time"). */
+async function applyChangedFilter(): Promise<void> {
+  const choice = $<HTMLSelectElement>("export-changed").value;
+  const since = $<HTMLInputElement>("export-since");
+  const note = $("export-changed-note");
+  since.hidden = choice !== "custom";
+  selection.packages.clear();
+  selection.items.clear();
+  if (choice === "") {
+    changed = undefined;
+    note.hidden = true;
+    renderTree();
+    return;
+  }
+  const sinceMs = choice === "custom" ? new Date(since.value).getTime() : Date.now() - Number(choice);
+  if (Number.isNaN(sinceMs)) {
+    changed = undefined;
+    note.hidden = false;
+    note.textContent = "Pick the date and time to look from.";
+    renderTree();
+    return;
+  }
+  $("export-tree").replaceChildren(loadingLine("Finding changed items…"));
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  const answer = listChangedElements(sinceMs);
+  if (answer === null) throw new Error("No frame of the tab could read the changed items.");
+  if ("error" in answer) {
+    changed = undefined;
+    renderTree();
+    throw new Error(`Finding the changed items failed: ${answer.error}`);
+  }
+  const byPackage = new Map<string, PackageElement[]>();
+  const seen = new Set<string>();
+  for (const hit of answer.changed) {
+    const key = `${hit.package}|${hit.type}:${hit.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const list = byPackage.get(hit.package) ?? [];
+    list.push({ type: hit.type, id: hit.id, name: hit.name });
+    byPackage.set(hit.package, list);
+  }
+  changed = byPackage;
+  note.hidden = false;
+  note.textContent =
+    answer.changed.length === 0
+      ? `Nothing in any package changed since ${answer.cutoff.replace("T", " ")} (server time).`
+      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${byPackage.size} package${byPackage.size === 1 ? "" : "s"} changed since ${answer.cutoff.replace("T", " ")} (server time). Tick packages to export just those items.`;
+  log(`Changed since ${answer.cutoff}: ${seen.size} items in ${byPackage.size} packages.`);
+  renderTree();
+}
+
 async function readPackageList(env: Environment): Promise<void> {
   $("export-tree").replaceChildren(loadingLine("Loading packages…"));
   // let the browser paint the message before the (possibly long) read starts
@@ -606,6 +677,10 @@ async function readPackageList(env: Environment): Promise<void> {
   selection.items.clear();
   expandedPackages.clear();
   expandedTypes.clear();
+  changed = undefined;
+  $<HTMLSelectElement>("export-changed").value = "";
+  $("export-since").hidden = true;
+  $("export-changed-note").hidden = true;
   renderTree();
   log(`${packageNames.length} packages on the server.`);
 }
@@ -1211,6 +1286,9 @@ export function start(shadow: ShadowRoot): PanelApi {
       void searchItems(text);
     }, 250);
   };
+  const onChangedChange = (): void => void run("Finding changed items", applyChangedFilter, { clear: false });
+  $("export-changed").addEventListener("change", onChangedChange);
+  $("export-since").addEventListener("change", onChangedChange);
   $("export-filter").addEventListener("input", onSearchChange);
   $("export-scope").addEventListener("change", onSearchChange);
   $("export-none").addEventListener("click", () => {
@@ -1229,7 +1307,12 @@ export function start(shadow: ShadowRoot): PanelApi {
   $<HTMLInputElement>("select-all").addEventListener("change", (event) => {
     const on = (event.target as HTMLInputElement).checked;
     for (const name of shownPackages()) {
-      if (on) selection.packages.add(name);
+      if (changed !== undefined) {
+        for (const element of changed.get(name) ?? []) {
+          if (on) selection.items.set(elementKey(element), element);
+          else selection.items.delete(elementKey(element));
+        }
+      } else if (on) selection.packages.add(name);
       else selection.packages.delete(name);
     }
     renderTree();

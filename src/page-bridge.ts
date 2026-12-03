@@ -395,6 +395,96 @@ export function isPackagedType(itemType: string): boolean | null {
   }
 }
 
+export interface ChangedElement {
+  package: string;
+  type: string;
+  id: string;
+  name: string;
+  modified: string;
+}
+
+/**
+ * The packaged items that were modified at or after `sinceMs` (milliseconds since 1970). Every PackageElement is read once, then
+ * for each item type the items modified since then are asked for and matched to the elements by id (`config_id` or `id`).
+ * `cutoff` says the time that was asked for, in the form the server compares (the client's own conversion to the server's time
+ * when it has one, else UTC), so the panel can show it.
+ */
+export function listChangedElements(sinceMs: number): { changed: ChangedElement[]; cutoff: string } | { error: string } | null {
+  const aras = (window as unknown as { aras?: Aras }).aras;
+  if (aras === undefined || typeof aras.newIOMInnovator !== "function") return null;
+  try {
+    const when = new Date(sinceMs);
+    const two = (value: number): string => String(value).padStart(2, "0");
+    const local = `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}:${two(when.getSeconds())}`;
+    let cutoff = "";
+    try {
+      const neutral: unknown = aras.convertToNeutral?.(local, "date", "yyyy-MM-dd HH:mm:ss");
+      if (typeof neutral === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(neutral)) cutoff = neutral.slice(0, 19);
+    } catch {
+      // the client's conversion is not there: UTC below
+    }
+    if (cutoff === "") cutoff = when.toISOString().slice(0, 19);
+
+    const innovator = aras.newIOMInnovator();
+    const all = innovator.newItem("PackageElement", "get");
+    all.setAttribute("select", "element_type,element_id,name,source_id(source_id(name))");
+    const result = all.apply();
+    if (result.isError()) {
+      const code = typeof result.getErrorCode === "function" ? String(result.getErrorCode()) : "";
+      return code === "0" ? { changed: [], cutoff } : { error: String(result.getErrorString()) };
+    }
+    const byType = new Map<string, Map<string, Array<{ package: string; name: string }>>>();
+    const count = Number(result.getItemCount());
+    for (let index = 0; index < count; index += 1) {
+      const element = result.getItemByIndex(index);
+      let packageName = "";
+      try {
+        packageName = String(element.getPropertyItem("source_id")?.getPropertyItem("source_id")?.getProperty("name") ?? "");
+      } catch {
+        // skipped below
+      }
+      if (packageName === "") continue;
+      const type = String(element.getProperty("element_type"));
+      const id = String(element.getProperty("element_id"));
+      let ids = byType.get(type);
+      if (ids === undefined) byType.set(type, (ids = new Map()));
+      const list = ids.get(id);
+      const entry = { package: packageName, name: String(element.getProperty("name") ?? "") };
+      if (list === undefined) ids.set(id, [entry]);
+      else list.push(entry);
+    }
+
+    const changed: ChangedElement[] = [];
+    for (const [type, ids] of byType) {
+      try {
+        const query = innovator.newItem(type, "get");
+        query.setAttribute("select", "id,config_id,modified_on");
+        query.setProperty("modified_on", cutoff);
+        query.setPropertyCondition("modified_on", "gt");
+        const found = query.apply();
+        if (found.isError()) continue; // none of this type changed, or the type cannot be read
+        const n = Number(found.getItemCount());
+        for (let i = 0; i < n; i += 1) {
+          const item = found.getItemByIndex(i);
+          const modified = String(item.getProperty("modified_on") ?? "");
+          for (const key of [String(item.getProperty("config_id") ?? ""), String(item.getID())]) {
+            const hits = ids.get(key);
+            if (hits === undefined) continue;
+            for (const hit of hits) changed.push({ package: hit.package, type, id: key, name: hit.name, modified });
+            ids.delete(key); // matched by one of its two ids; not again by the other
+            break;
+          }
+        }
+      } catch {
+        // that type is skipped; the others still count
+      }
+    }
+    return { changed, cutoff };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** Creates an empty package definition with the given name (through the client's IOM, with the signed-in user's rights). */
 export function createPackage(name: string): { ok: true } | { error: string } | null {
   const aras = (window as unknown as { aras?: Aras }).aras;
