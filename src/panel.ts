@@ -891,6 +891,12 @@ async function exportRequest(everything: boolean): Promise<ExportRequestBody> {
   return buildRequest(selection, contents);
 }
 
+/** The engine's export level from a Level box: a whole number of 1 or more, else nothing (the engine's own default, 1). */
+function levelOption(id: string): { level?: string } {
+  const value = Number($<HTMLInputElement>(id).value);
+  return Number.isInteger(value) && value >= 1 ? { level: String(value) } : {};
+}
+
 async function exportRun(signal: AbortSignal, everything: boolean): Promise<void> {
   const env = needEnvironment();
   const base = exportName() || `export-${env.database}-${stamp()}`;
@@ -914,6 +920,7 @@ async function exportRun(signal: AbortSignal, everything: boolean): Promise<void
     const result = await worker.exportPackages(session, {
       ...request,
       exportReferencedItems: $<HTMLInputElement>("export-referenced").checked,
+      ...levelOption("export-level"),
       ...(mode === "zip" ? { zip: true } : {}),
       ...callbacks(signal),
     });
@@ -1049,6 +1056,7 @@ async function prepareSend(signal: AbortSignal): Promise<void> {
     const result = await worker.exportPackages(session, {
       ...request,
       exportReferencedItems: $<HTMLInputElement>("send-referenced").checked,
+      ...levelOption("send-level"),
       ...callbacks(signal),
     });
     showSummary(result.summary);

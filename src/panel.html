@@ -59,6 +59,7 @@
           <button id="reset-export-folder" type="button" hidden>Downloads</button>
         </div>
         <label class="inline"><input type="checkbox" id="export-referenced" /> Also export the items these refer to</label>
+        <label class="inline levelbox" title="How many levels of relationships and references the engine follows for item types without a fixed level (the Aras export tool's Level; default 1)">Level <input type="number" id="export-level" min="1" max="20" step="1" value="1" /></label>
 
         <div class="row exportrow">
           <input id="export-name" type="text" placeholder="Export name (optional)" title="The name of the zip or folder. Left empty it is export-database-time. A folder with that name is reused and its files replaced." autocomplete="off" />
@@ -129,6 +130,7 @@
           <input id="send-pass" type="password" placeholder="Password (kept in memory only)" autocomplete="new-password" />
         </fieldset>
         <label class="inline"><input type="checkbox" id="send-referenced" /> Also send the items these refer to</label>
+        <label class="inline levelbox" title="How many levels of relationships and references the engine follows for item types without a fixed level (the Aras export tool's Level; default 1)">Level <input type="number" id="send-level" min="1" max="20" step="1" value="1" /></label>
         <label class="inline"><input type="checkbox" id="send-merge" /> Merge: update items that already exist instead of skipping them</label>
         <div class="row">
           <button id="send-prepare" type="button" class="primary">Preview</button>
