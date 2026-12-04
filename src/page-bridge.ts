@@ -395,6 +395,62 @@ export function isPackagedType(itemType: string): boolean | null {
   }
 }
 
+/**
+ * Turns a date string of the server (neutral, in the corporate time zone, which is not UTC and not the user's) into milliseconds.
+ * The client says how far the user's time is from the corporate one (`getCorporateToLocalOffset`, minutes, local = corporate - offset):
+ * the string is moved by that to the user's wall clock, then read as the browser's local time. Without that call it is read as UTC.
+ */
+function neutralConverter(aras: Aras): (neutral: string) => number {
+  const corporateOffset: unknown = (() => {
+    try {
+      return aras.getCorporateToLocalOffset?.();
+    } catch {
+      return undefined;
+    }
+  })();
+  return (neutral: string): number => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/.exec(neutral);
+    if (match === null) return Number.NaN;
+    const fields = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6]));
+    if (typeof corporateOffset !== "number" || Number.isNaN(corporateOffset)) return fields;
+    const wall = fields - corporateOffset * 60000; // the user's wall clock, written as if it were UTC
+    return wall + new Date(wall).getTimezoneOffset() * 60000;
+  };
+}
+
+/**
+ * When each package was last imported successfully, from the `DatabaseUpgrade` rows the Aras import tool (and this tool) write for every
+ * package they import (type 1, status 1, `applied_on`). The newest such row of a package wins.
+ */
+export function listLastImports(): { byPackage: Record<string, number> } | { error: string } | null {
+  const aras = (window as unknown as { aras?: Aras }).aras;
+  if (aras === undefined || typeof aras.newIOMInnovator !== "function") return null;
+  try {
+    const toMs = neutralConverter(aras);
+    const query = aras.newIOMInnovator().newItem("DatabaseUpgrade", "get");
+    query.setAttribute("select", "name,applied_on");
+    query.setProperty("type", "1");
+    query.setProperty("upgrade_status", "1");
+    const result = query.apply();
+    if (result.isError()) {
+      const code = typeof result.getErrorCode === "function" ? String(result.getErrorCode()) : "";
+      return code === "0" ? { byPackage: {} } : { error: String(result.getErrorString()) };
+    }
+    const byPackage: Record<string, number> = {};
+    const count = Number(result.getItemCount());
+    for (let index = 0; index < count; index += 1) {
+      const row = result.getItemByIndex(index);
+      const name = String(row.getProperty("name") ?? "");
+      const at = toMs(String(row.getProperty("applied_on") ?? ""));
+      if (name === "" || Number.isNaN(at)) continue;
+      if (byPackage[name] === undefined || at > byPackage[name]) byPackage[name] = at;
+    }
+    return { byPackage };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export interface ChangedElement {
   package: string;
   type: string;
@@ -410,33 +466,23 @@ export interface ChangedElement {
  * (corporate to local), and only then compared with `sinceMs`, so the server's time zone never has to be guessed. `notes` says what
  * went wrong for a type (it is skipped) and which change was the newest, to make a surprising result explainable.
  */
-export function listChangedElements(sinceMs: number): { changed: ChangedElement[]; cutoff: string; notes: string[] } | { error: string } | null {
+export function listChangedElements(
+  since: number | Record<string, number>,
+): { changed: ChangedElement[]; cutoff: string; notes: string[] } | { error: string } | null {
   const aras = (window as unknown as { aras?: Aras }).aras;
   if (aras === undefined || typeof aras.newIOMInnovator !== "function") return null;
   try {
+    // one time for every package, or one per package (a package without a time is left out)
+    const perPackage = typeof since === "number" ? undefined : since;
+    const times = perPackage === undefined ? [] : Object.values(perPackage);
+    if (perPackage !== undefined && times.length === 0) return { changed: [], cutoff: "", notes: [] };
+    const sinceMs = typeof since === "number" ? since : Math.min(...times);
     const two = (value: number): string => String(value).padStart(2, "0");
     const show = (when: Date): string =>
       `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}:${two(when.getSeconds())}`;
     const cutoff = show(new Date(sinceMs));
     const notes: string[] = [];
-    // The server's strings (neutral) are in the corporate time zone, which is not UTC and not the user's. The client says how far the
-    // user's time is from it (`getCorporateToLocalOffset`, minutes, local = corporate - offset): the string is moved by that to the
-    // user's wall clock, then read as the browser's local time. Without that call the string is read as UTC.
-    const corporateOffset: unknown = (() => {
-      try {
-        return aras.getCorporateToLocalOffset?.();
-      } catch {
-        return undefined;
-      }
-    })();
-    const toMs = (neutral: string): number => {
-      const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})/.exec(neutral);
-      if (match === null) return Number.NaN;
-      const fields = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6]));
-      if (typeof corporateOffset !== "number" || Number.isNaN(corporateOffset)) return fields;
-      const wall = fields - corporateOffset * 60000; // the user's wall clock, written as if it were UTC
-      return wall + new Date(wall).getTimezoneOffset() * 60000;
-    };
+    const toMs = neutralConverter(aras);
     // 36 hours before `since`, as the server's strings might read in any time zone: a window, filtered exactly afterwards
     const bound = new Date(sinceMs - 36 * 3600 * 1000).toISOString().slice(0, 19);
 
@@ -502,11 +548,14 @@ export function listChangedElements(sinceMs: number): { changed: ChangedElement[
             if (hits === undefined) continue;
             matched = true;
             if (modified > newest) newest = modified;
-            if (at >= sinceMs) for (const hit of hits) changed.push({ package: hit.package, type, id: key, name: hit.name, modified });
+            for (const hit of hits) {
+              const from = perPackage === undefined ? sinceMs : perPackage[hit.package];
+              if (from !== undefined && at >= from) changed.push({ package: hit.package, type, id: key, name: hit.name, modified });
+            }
             break;
           }
           // changed since, but no package lists it: say so (a package only exports what it lists)
-          if (!matched && at >= sinceMs && unpackaged.length < 12) unpackaged.push(`${type} "${String(item.getProperty("keyed_name") ?? item.getID())}" (${modified})`);
+          if (!matched && perPackage === undefined && at >= sinceMs && unpackaged.length < 12) unpackaged.push(`${type} "${String(item.getProperty("keyed_name") ?? item.getID())}" (${modified})`);
         }
       } catch (error) {
         notes.push(`${type}: ${error instanceof Error ? error.message : String(error)}`);

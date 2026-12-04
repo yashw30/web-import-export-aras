@@ -37,7 +37,7 @@ import {
   stripTopFolder,
 } from "./import-prep.js";
 import { addToPackageFlow } from "./add-to-package.js";
-import { type OpenItem, type PageInfo, type TokenResult, findElementsByName, findPackagesOf, listChangedElements, listPackageContents, listPackages, probeAras, readOpenItem, readToken } from "./page-bridge.js";
+import { type OpenItem, type PageInfo, type TokenResult, findElementsByName, findPackagesOf, listChangedElements, listLastImports, listPackageContents, listPackages, probeAras, readOpenItem, readToken } from "./page-bridge.js";
 import { workerUrl } from "./worker-url.js";
 
 /**
@@ -647,6 +647,57 @@ function showLastExport(env: Environment): void {
       : `Changed: since last export (${new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
 }
 
+/** Shows, for each package, what changed after that package's last successful import (from the database upgrade records). */
+async function applyLastImportFilter(note: HTMLElement): Promise<void> {
+  $("export-tree").replaceChildren(loadingLine("Reading the import history…"));
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  const imports = listLastImports();
+  if (imports === null) throw new Error("No frame of the tab could read the import history.");
+  if ("error" in imports) {
+    changed = undefined;
+    renderTree();
+    throw new Error(`Reading the import history failed: ${imports.error}`);
+  }
+  const times: Record<string, number> = {};
+  for (const name of packageNames) if (imports.byPackage[name] !== undefined) times[name] = imports.byPackage[name];
+  const imported = Object.keys(times).length;
+  if (imported === 0) {
+    changed = undefined;
+    note.hidden = false;
+    note.textContent = "No package has an import record (database upgrade) on this server yet.";
+    renderTree();
+    return;
+  }
+  $("export-tree").replaceChildren(loadingLine("Finding changed items…"));
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  const answer = listChangedElements(times);
+  if (answer === null) throw new Error("No frame of the tab could read the changed items.");
+  if ("error" in answer) {
+    changed = undefined;
+    renderTree();
+    throw new Error(`Finding the changed items failed: ${answer.error}`);
+  }
+  const byPackage = new Map<string, PackageElement[]>();
+  const seen = new Set<string>();
+  for (const hit of answer.changed) {
+    const key = `${hit.package}|${hit.type}:${hit.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const list = byPackage.get(hit.package) ?? [];
+    list.push({ type: hit.type, id: hit.id, name: hit.name });
+    byPackage.set(hit.package, list);
+  }
+  changed = byPackage;
+  note.hidden = false;
+  note.textContent =
+    seen.size === 0
+      ? `Nothing changed in the ${imported} imported package${imported === 1 ? "" : "s"} since their last import.`
+      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${byPackage.size} package${byPackage.size === 1 ? "" : "s"} changed since each package's last import (${imported} package${imported === 1 ? "" : "s"} have an import record; the others are not shown). Tick packages to export just those items.`;
+  log(`Changed since last import: ${seen.size} items in ${byPackage.size} of ${imported} imported packages.`);
+  for (const line of answer.notes) log(line);
+  renderTree();
+}
+
 /** Reads "Changed since" and shows only the packages and items changed after it (or everything again for "any time"). */
 async function applyChangedFilter(): Promise<void> {
   const choice = $<HTMLSelectElement>("export-changed").value;
@@ -661,6 +712,7 @@ async function applyChangedFilter(): Promise<void> {
     renderTree();
     return;
   }
+  if (choice === "last-import") return applyLastImportFilter(note);
   const sinceMs =
     choice === "custom"
       ? new Date(since.value).getTime()
@@ -891,6 +943,12 @@ async function exportRequest(everything: boolean): Promise<ExportRequestBody> {
   return buildRequest(selection, contents);
 }
 
+/** The Release box: the "Upgraded To" of the database upgrade record each imported package gets (as the Aras import tool writes it). */
+function releaseOption(id: string): { release?: string } {
+  const value = $<HTMLInputElement>(id).value.trim();
+  return value === "" ? {} : { release: value };
+}
+
 /** The engine's export level from a Level box: a whole number of 1 or more, else nothing (the engine's own default, 1). */
 function levelOption(id: string): { level?: string } {
   const value = Number($<HTMLInputElement>(id).value);
@@ -1103,6 +1161,7 @@ async function sendRun(signal: AbortSignal): Promise<void> {
         manifestPath: job.manifest,
         packages: job.packages,
         ...(job.merge ? { merge: true } : {}),
+        ...releaseOption("send-release"),
         ...callbacks(signal),
       });
       showSummary(result.summary);
@@ -1249,6 +1308,7 @@ async function importSelected(signal: AbortSignal): Promise<void> {
       manifestPath: importManifest,
       packages,
       ...(merge ? { merge: true } : {}),
+      ...releaseOption("import-release"),
       ...callbacks(signal),
     });
     showSummary(result.summary);

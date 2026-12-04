@@ -18,6 +18,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 input[type="search"], input[type="text"], input[type="password"], select { width: 100%; box-sizing: border-box; }
 .levelbox { display: flex; align-items: center; gap: 8px; }
+.levelbox input[type="text"] { width: 120px; }
 .levelbox input[type="number"] { width: 64px; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; }
 .row { display: flex; gap: var(--gap); align-items: center; margin: var(--gap) 0; flex-wrap: wrap; }
 .row input[type="search"] { flex: 1; }
