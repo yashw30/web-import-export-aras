@@ -14,6 +14,7 @@
         <button type="button" role="tab" data-tab="export" aria-selected="true">Export</button>
         <button type="button" role="tab" data-tab="import" aria-selected="false">Import</button>
         <button type="button" role="tab" data-tab="send" aria-selected="false">Send</button>
+        <button type="button" role="tab" data-tab="delta" aria-selected="false">Export Delta</button>
       </div>
 
       <!-- ===================================================================== export -->
@@ -65,6 +66,53 @@
         <div class="row exportrow">
           <input id="export-name" type="text" placeholder="Export name (optional)" title="The name of the zip or folder. Left empty it is export-database-time. A folder with that name is reused and its files replaced." autocomplete="off" />
           <button id="export-run" type="button" class="primary">Export selected</button>
+          <button type="button" class="abort-btn" disabled>Abort</button>
+        </div>
+
+        <div data-r="results" hidden>
+        <div class="row statusrow">
+          <span data-r="spin" class="spinner" hidden></span>
+          <span data-r="status" class="status" role="status"></span>
+        </div>
+        <progress data-r="progress" max="100" value="0" hidden></progress>
+        <div data-r="errors" class="errors" aria-live="polite"></div>
+        <details open>
+          <summary>Log</summary>
+          <pre data-r="log" class="log" aria-label="Log"></pre>
+          <button data-r="log-download" type="button">Download log</button>
+        </details>
+        </div>
+      </section>
+
+      <!-- ===================================================================== export delta -->
+      <section id="tab-delta" hidden>
+        <p class="hint">Find what changed in the packages and export just that.</p>
+        <div class="row">
+          <select id="delta-mode" aria-label="Period">
+            <option value="last-import">Since last import</option>
+            <option value="today">Today</option>
+            <option value="custom">Custom date</option>
+          </select>
+          <button id="delta-find" type="button" class="primary">Find changes</button>
+        </div>
+        <div class="row"><input id="delta-since" type="datetime-local" hidden aria-label="Changed since (date and time)" /></div>
+        <p id="delta-note" class="hint" hidden></p>
+        <div class="row">
+          <label class="all" title="Tick or untick every changed item"><input type="checkbox" id="delta-all" /> All</label>
+        </div>
+        <div id="delta-tree" class="list tree" aria-label="Changed items"></div>
+        <p id="delta-summary" class="hint" hidden></p>
+
+        <div class="row saveto">
+          <span class="k">Save to:</span>
+          <span id="delta-folder-name" class="grow">Downloads (as a zip)</span>
+          <button id="pick-delta-folder" type="button">Change…</button>
+        </div>
+        <label class="inline"><input type="checkbox" id="delta-referenced" /> Also export the items these refer to</label>
+        <label class="inline levelbox" title="How many levels of relationships and references the engine follows for item types without a fixed level (the Aras export tool's Level; default 1)">Level <input type="number" id="delta-level" min="1" max="20" step="1" value="1" /></label>
+        <div class="row exportrow">
+          <input id="delta-name" type="text" placeholder="Export name (optional)" autocomplete="off" />
+          <button id="delta-run" type="button" class="primary">Export selected</button>
           <button type="button" class="abort-btn" disabled>Abort</button>
         </div>
 

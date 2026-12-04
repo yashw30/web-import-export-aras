@@ -67,7 +67,7 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
 
 // Export and Import each keep their own status, errors and log (the elements marked `data-r` inside each tab), so one never shows
 // the other's. `area` is the tab a run started in.
-type Area = "export" | "import" | "send";
+type Area = "export" | "import" | "send" | "delta";
 let area: Area = "export";
 const r = <T extends HTMLElement>(role: string, which: Area = area): T => {
   const element = root.querySelector<T>(`#tab-${which} [data-r="${role}"]`);
@@ -76,10 +76,10 @@ const r = <T extends HTMLElement>(role: string, which: Area = area): T => {
 };
 const currentTab = (): Area => {
   const tab = root.querySelector<HTMLButtonElement>("[data-tab][aria-selected='true']")?.dataset.tab;
-  return tab === "import" || tab === "send" ? tab : "export";
+  return tab === "import" || tab === "send" || tab === "delta" ? tab : "export";
 };
-const logs: Record<Area, string[]> = { export: [], import: [], send: [] };
-const errorCounts: Record<Area, number> = { export: 0, import: 0, send: 0 };
+const logs: Record<Area, string[]> = { export: [], import: [], send: [], delta: [] };
+const errorCounts: Record<Area, number> = { export: 0, import: 0, send: 0, delta: 0 };
 // The log keeps only its last lines, so a very long run cannot fill the browser's memory.
 const MAX_LOG = 1500;
 const log = (text: string): void => {
@@ -330,6 +330,9 @@ const BUSY_BUTTONS = [
   "export-run",
   "export-reload",
   "pick-export-folder",
+  "pick-delta-folder",
+  "delta-find",
+  "delta-run",
   "import-pick-mf",
   "import-run",
   "send-prepare",
@@ -345,7 +348,10 @@ const hasFolderPicker = typeof (window as unknown as { showDirectoryPicker?: unk
 
 function setBusy(busy: boolean): void {
   for (const id of BUSY_BUTTONS) $<HTMLButtonElement>(id).disabled = busy;
-  if (!hasFolderPicker) $<HTMLButtonElement>("pick-export-folder").disabled = true;
+  if (!hasFolderPicker) {
+    $<HTMLButtonElement>("pick-export-folder").disabled = true;
+    $<HTMLButtonElement>("pick-delta-folder").disabled = true;
+  }
   r("spin").hidden = !busy;
   for (const button of root.querySelectorAll<HTMLButtonElement>(".abort-btn")) button.disabled = !busy;
 }
@@ -647,6 +653,156 @@ function showLastExport(env: Environment): void {
       : `Changed: since last export (${new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
 }
 
+// ------------------------------------------------------------------------------------------------------- export delta
+
+const deltaSelection: Selection = emptySelection();
+const deltaChanged = new Map<string, PackageElement[]>();
+const deltaOpen = new Set<string>();
+let deltaSearched = false;
+const deltaSource: ExportSource = { chosen: deltaSelection, referencedId: "delta-referenced", levelId: "delta-level", nameId: "delta-name" };
+
+function updateDeltaSummary(): void {
+  const total = [...deltaChanged.values()].reduce((sum, list) => sum + list.length, 0);
+  const all = $<HTMLInputElement>("delta-all");
+  all.checked = total > 0 && deltaSelection.items.size === total;
+  all.indeterminate = deltaSelection.items.size > 0 && deltaSelection.items.size < total;
+  all.disabled = total === 0;
+  const text = deltaSelection.items.size > 0 ? `Selected: ${describeSelection(deltaSelection)}.` : "";
+  $("delta-summary").hidden = text === "";
+  $("delta-summary").textContent = text;
+  $<HTMLButtonElement>("delta-run").textContent = deltaSelection.items.size > 0 ? `Export ${describeSelection(deltaSelection)}` : "Export selected";
+}
+
+function renderDelta(): void {
+  const tree = $("delta-tree");
+  tree.replaceChildren();
+  if (deltaChanged.size === 0) {
+    tree.append(make("div", "loading", deltaSearched ? "Nothing changed in that period." : "Choose a period and press Find changes."));
+    updateDeltaSummary();
+    return;
+  }
+  for (const [name, elements] of [...deltaChanged].sort(([a], [b]) => a.localeCompare(b))) {
+    const packageWrap = make("div", "twrap top");
+    const row = make("div", "node");
+    const ticked = elements.filter((element) => deltaSelection.items.has(elementKey(element))).length;
+    const open = deltaOpen.has(name);
+    row.append(
+      toggleButton(open, () => {
+        if (deltaOpen.has(name)) deltaOpen.delete(name);
+        else deltaOpen.add(name);
+        renderDelta();
+      }),
+      checkbox(ticked === elements.length, ticked > 0 && ticked < elements.length, (on) => {
+        for (const element of elements) {
+          if (on) deltaSelection.items.set(elementKey(element), element);
+          else deltaSelection.items.delete(elementKey(element));
+        }
+        renderDelta();
+      }, `Export the changed items of ${name}`),
+      make("span", "", name),
+      make("span", "count", `(${elements.length})`),
+    );
+    packageWrap.append(row);
+    tree.append(packageWrap);
+    if (!open) continue;
+    const box = make("div", "tchildren");
+    packageWrap.append(box);
+    const LIMIT = 200;
+    for (const element of [...elements].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name)).slice(0, LIMIT)) {
+      const itemRow = make("div", "node");
+      itemRow.append(
+        make("span", "spacer"),
+        checkbox(deltaSelection.items.has(elementKey(element)), false, (on) => {
+          if (on) deltaSelection.items.set(elementKey(element), element);
+          else deltaSelection.items.delete(elementKey(element));
+          renderDelta();
+        }, `${element.type} ${element.name}`),
+        make("span", "", `${element.type}: ${element.name}`),
+      );
+      const wrap = make("div", "twrap");
+      wrap.append(itemRow);
+      box.append(wrap);
+    }
+    if (elements.length > LIMIT) box.append(make("div", "loading", `Showing the first ${LIMIT} of ${elements.length}; the package's box ticks all of them.`));
+  }
+  updateDeltaSummary();
+}
+
+/** Finds the items changed in the chosen period (since each package's last import, since midnight today, or since a date) and lists them. */
+async function findDelta(): Promise<void> {
+  needEnvironment();
+  const mode = $<HTMLSelectElement>("delta-mode").value;
+  const note = $("delta-note");
+  deltaChanged.clear();
+  deltaSelection.items.clear();
+  deltaSearched = false;
+  note.hidden = true;
+
+  let since: number | Record<string, number>;
+  let label: string;
+  if (mode === "last-import") {
+    $("delta-tree").replaceChildren(loadingLine("Reading the import history…"));
+    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    const imports = listLastImports();
+    if (imports === null) throw new Error("No frame of the tab could read the import history.");
+    if ("error" in imports) throw new Error(`Reading the import history failed: ${imports.error}`);
+    const times: Record<string, number> = {};
+    for (const name of packageNames) if (imports.byPackage[name] !== undefined) times[name] = imports.byPackage[name];
+    if (Object.keys(times).length === 0) {
+      renderDelta();
+      note.hidden = false;
+      note.textContent = "No package has an import record (database upgrade) on this server yet. Use Today or Custom date.";
+      return;
+    }
+    since = times;
+    label = `since each package's last import (${Object.keys(times).length} packages have an import record; the others are not shown)`;
+  } else if (mode === "today") {
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    since = midnight.getTime();
+    label = `since midnight today (${midnight.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
+  } else {
+    const picked = new Date($<HTMLInputElement>("delta-since").value).getTime();
+    if (Number.isNaN(picked)) {
+      renderDelta();
+      note.hidden = false;
+      note.textContent = "Pick the date and time to look from.";
+      return;
+    }
+    since = picked;
+    label = `since ${new Date(picked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
+  }
+
+  $("delta-tree").replaceChildren(loadingLine("Finding changed items…"));
+  await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  const answer = listChangedElements(since);
+  if (answer === null) throw new Error("No frame of the tab could read the changed items.");
+  if ("error" in answer) {
+    renderDelta();
+    throw new Error(`Finding the changed items failed: ${answer.error}`);
+  }
+  const seen = new Set<string>();
+  for (const hit of answer.changed) {
+    const key = `${hit.package}|${hit.type}:${hit.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const list = deltaChanged.get(hit.package) ?? [];
+    list.push({ type: hit.type, id: hit.id, name: hit.name });
+    deltaChanged.set(hit.package, list);
+  }
+  deltaSearched = true;
+  deltaOpen.clear();
+  if (deltaChanged.size <= 3) for (const name of deltaChanged.keys()) deltaOpen.add(name);
+  note.hidden = false;
+  note.textContent =
+    seen.size === 0
+      ? `Nothing changed ${label}.`
+      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${deltaChanged.size} package${deltaChanged.size === 1 ? "" : "s"} changed ${label}. Tick what to export.`;
+  log(`Delta ${label}: ${seen.size} items in ${deltaChanged.size} packages.`);
+  for (const line of answer.notes) log(line);
+  renderDelta();
+}
+
 /** Shows, for each package, what changed after that package's last successful import (from the database upgrade records). */
 async function applyLastImportFilter(note: HTMLElement): Promise<void> {
   $("export-tree").replaceChildren(loadingLine("Reading the import history…"));
@@ -769,6 +925,10 @@ async function readPackageList(env: Environment): Promise<void> {
   selection.items.clear();
   expandedPackages.clear();
   expandedTypes.clear();
+  deltaChanged.clear();
+  deltaSelection.items.clear();
+  deltaSearched = false;
+  renderDelta();
   changed = undefined;
   $<HTMLSelectElement>("export-changed").value = "";
   $("export-since").hidden = true;
@@ -914,6 +1074,8 @@ function showSaveTarget(): void {
   $("export-folder-name").textContent = exportDir === undefined ? "Downloads (as a zip)" : exportDir.name;
   $("export-folder-name").title = $("export-folder-name").textContent ?? "";
   $("reset-export-folder").hidden = exportDir === undefined;
+  $("delta-folder-name").textContent = $("export-folder-name").textContent;
+  $("delta-folder-name").title = $("export-folder-name").textContent ?? "";
 }
 
 async function chooseExportFolder(): Promise<FsaDirectoryHandle> {
@@ -926,8 +1088,8 @@ async function chooseExportFolder(): Promise<FsaDirectoryHandle> {
 }
 
 /** The name the person typed for the export, made safe for a file or folder name; empty when none was typed. */
-function exportName(): string {
-  return $<HTMLInputElement>("export-name")
+function exportName(id = "export-name"): string {
+  return $<HTMLInputElement>(id)
     .value.trim()
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
     .replace(/^\.+/, "")
@@ -937,11 +1099,20 @@ function exportName(): string {
 type ExportRequestBody = { packages: string[] } | { items: Array<{ type: string; id: string }> } | { allPackages: true };
 
 /** What the engine is asked to export for the current selection (whole packages, or single items), reading package contents as needed. */
-async function exportRequest(everything: boolean): Promise<ExportRequestBody> {
+async function exportRequest(everything: boolean, chosen: Selection = selection): Promise<ExportRequestBody> {
   if (everything) return { allPackages: true };
-  for (const name of packagesNeedingContents(selection)) await loadContents(name);
-  return buildRequest(selection, contents);
+  for (const name of packagesNeedingContents(chosen)) await loadContents(name);
+  return buildRequest(chosen, contents);
 }
+
+/** Which tab's selection and options an export takes: the Export tab's, or the Export Delta tab's. */
+interface ExportSource {
+  chosen: Selection;
+  referencedId: string;
+  levelId: string;
+  nameId: string;
+}
+const exportTabSource: ExportSource = { chosen: selection, referencedId: "export-referenced", levelId: "export-level", nameId: "export-name" };
 
 /** The Release box: the "Upgraded To" of the database upgrade record each imported package gets (as the Aras import tool writes it). */
 function releaseOption(id: string): { release?: string } {
@@ -955,9 +1126,9 @@ function levelOption(id: string): { level?: string } {
   return Number.isInteger(value) && value >= 1 ? { level: String(value) } : {};
 }
 
-async function exportRun(signal: AbortSignal, everything: boolean): Promise<void> {
+async function exportRun(signal: AbortSignal, everything: boolean, source: ExportSource = exportTabSource): Promise<void> {
   const env = needEnvironment();
-  const base = exportName() || `export-${env.database}-${stamp()}`;
+  const base = exportName(source.nameId) || `export-${env.database}-${stamp()}`;
   // "A folder" is the one chosen before (the picker opens in Downloads the first time); or a zip download.
   // Downloads (one zip, which keeps the folder layout) unless a folder was chosen with Change.
   const mode = exportDir === undefined || !hasFolderPicker ? "zip" : "folder";
@@ -971,14 +1142,14 @@ async function exportRun(signal: AbortSignal, everything: boolean): Promise<void
   }
 
   const startedAt = Date.now();
-  const request = await exportRequest(everything);
+  const request = await exportRequest(everything, source.chosen);
 
   await withSession(env, async (worker, session) => {
-    log(everything ? "Exporting all packages…" : `Exporting ${describeSelection(selection)}…`);
+    log(everything ? "Exporting all packages…" : `Exporting ${describeSelection(source.chosen)}…`);
     const result = await worker.exportPackages(session, {
       ...request,
-      exportReferencedItems: $<HTMLInputElement>("export-referenced").checked,
-      ...levelOption("export-level"),
+      exportReferencedItems: $<HTMLInputElement>(source.referencedId).checked,
+      ...levelOption(source.levelId),
       ...(mode === "zip" ? { zip: true } : {}),
       ...callbacks(signal),
     });
@@ -1371,7 +1542,7 @@ export function start(shadow: ShadowRoot): PanelApi {
       }, 1500);
     });
   }
-  for (const which of ["export", "import", "send"] as const) {
+  for (const which of ["export", "import", "send", "delta"] as const) {
     r(`log-download`, which).addEventListener("click", () =>
       downloadBytes(`aras-package-tools-${which}-${stamp()}.log`, new TextEncoder().encode(logs[which].join("\n")), "text/plain"),
     );
@@ -1447,6 +1618,22 @@ export function start(shadow: ShadowRoot): PanelApi {
   $("import-folder").addEventListener("change", () => void run("Reading the package", readFolderInput));
   $("import-mf").addEventListener("change", () => void run("Reading the manifest", async () => planSelectedManifest("package"), { clear: false }));
   $("import-run").addEventListener("click", () => void run("Import", importSelected));
+  $("delta-mode").addEventListener("change", () => {
+    $("delta-since").hidden = $<HTMLSelectElement>("delta-mode").value !== "custom";
+  });
+  $("delta-find").addEventListener("click", () => void run("Finding changes", findDelta, { clear: false }));
+  $("delta-run").addEventListener("click", () => void run("Export", (signal) => exportRun(signal, false, deltaSource)));
+  $("pick-delta-folder").addEventListener("click", () => void run("Choosing folder", async () => void (await chooseExportFolder()), { clear: false }));
+  $("delta-all").addEventListener("change", (event) => {
+    const on = (event.target as HTMLInputElement).checked;
+    for (const elements of deltaChanged.values()) {
+      for (const element of elements) {
+        if (on) deltaSelection.items.set(elementKey(element), element);
+        else deltaSelection.items.delete(elementKey(element));
+      }
+    }
+    renderDelta();
+  });
   $("send-prepare").addEventListener("click", () => void run("Preview", prepareSend));
   $("send-run").addEventListener("click", () => void run("Send", sendRun));
   $("send-cancel").addEventListener("click", () => {
