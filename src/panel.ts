@@ -401,35 +401,21 @@ const searchScope = (): Scope => {
   return value === "packages" || value === "items" ? value : "all";
 };
 
-/** While "Changed since" is on: the items changed in each package (only packages with one are shown). Otherwise `undefined`. */
-let changed: Map<string, PackageElement[]> | undefined;
-
-/** The elements the tree shows for a package: the changed ones while that filter is on, else the package's whole contents. */
-const elementsOf = (name: string): PackageElement[] | undefined => (changed === undefined ? contents.get(name) : (changed.get(name) ?? []));
-
-/** A package's box: with the changed filter it ticks the changed items one by one (not the whole package, which holds more). */
-function boxState(name: string, elements: readonly PackageElement[] | undefined): "all" | "some" | "none" {
-  if (changed === undefined || elements === undefined) return packageState(selection, name, elements);
-  const ticked = elements.filter((element) => selection.items.has(elementKey(element))).length;
-  return ticked === 0 ? "none" : ticked === elements.length ? "all" : "some";
-}
-
 function shownPackages(): string[] {
   const filter = $<HTMLInputElement>("export-filter").value;
   const needle = filter.trim().toLowerCase();
   const scope = searchScope();
   return packageNames.filter((name) => {
-    if (changed !== undefined && !changed.has(name)) return false;
     if (needle === "") return true;
     if (scope !== "items" && name.toLowerCase().includes(needle)) return true;
-    const elements = elementsOf(name);
+    const elements = contents.get(name);
     return scope !== "packages" && elements !== undefined && filterElements(elements, filter).length > 0;
   });
 }
 
 function updateSummary(): void {
   const shown = shownPackages();
-  const ticked = shown.filter((name) => boxState(name, elementsOf(name)) === "all").length;
+  const ticked = shown.filter((name) => selection.packages.has(name)).length;
   const all = $<HTMLInputElement>("select-all");
   all.checked = shown.length > 0 && ticked === shown.length;
   all.indeterminate = ticked > 0 && ticked < shown.length;
@@ -501,8 +487,7 @@ function renderTree(): void {
   let shown = 0;
 
   for (const name of packageNames) {
-    if (changed !== undefined && !changed.has(name)) continue;
-    const elements = elementsOf(name);
+    const elements = contents.get(name);
     const scope = searchScope();
     const nameMatches = needle === "" || (scope !== "items" && name.toLowerCase().includes(needle));
     const itemMatches = needle !== "" && scope !== "packages" && elements !== undefined && filterElements(elements, filter).length > 0;
@@ -517,7 +502,7 @@ function renderTree(): void {
         if (expandedPackages.has(name)) expandedPackages.delete(name);
         else {
           expandedPackages.add(name);
-          if (changed === undefined && !contents.has(name) && !loading.has(name)) {
+          if (!contents.has(name) && !loading.has(name)) {
             loading.add(name);
             void loadContents(name)
               .catch((error: unknown) => addErrorCard(error instanceof Error ? error.message : String(error)))
@@ -529,13 +514,8 @@ function renderTree(): void {
         }
         renderTree();
       }),
-      checkbox(boxState(name, elements) === "all", boxState(name, elements) === "some", (on) => {
-        if (changed !== undefined) {
-          for (const element of elements ?? []) {
-            if (on) selection.items.set(elementKey(element), element);
-            else selection.items.delete(elementKey(element));
-          }
-        } else if (on) selectPackage(selection, name, elements);
+      checkbox(packageState(selection, name, elements) === "all", packageState(selection, name, elements) === "some", (on) => {
+        if (on) selectPackage(selection, name, elements);
         else {
           selection.packages.delete(name);
           // a package shown as partly ticked, unticked: its loose items go too
@@ -618,40 +598,6 @@ function renderTree(): void {
 }
 
 // ------------------------------------------------------------------------------------------------------------ connect
-
-// ------------------------------------------------------------------------------------- when this environment was last exported
-
-const lastExportKey = (env: Environment): string => `web-import-export-aras:last-export:${env.url}|${env.database}`;
-
-function readLastExport(env: Environment): number | undefined {
-  try {
-    const value = Number(localStorage.getItem(lastExportKey(env)));
-    return Number.isFinite(value) && value > 0 ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Remembers an export that finished: its start, so a change saved while it ran is offered again rather than missed. */
-function rememberLastExport(env: Environment, startedAt: number): void {
-  try {
-    localStorage.setItem(lastExportKey(env), String(startedAt));
-  } catch {
-    // the shortcut is a convenience only
-  }
-  showLastExport(env);
-}
-
-/** The "since the last export" choice shows once this environment has been exported from, with that time. */
-function showLastExport(env: Environment): void {
-  const option = $("export-changed").querySelector<HTMLOptionElement>('option[value="last-export"]');
-  if (option === null) return;
-  const at = readLastExport(env);
-  option.textContent =
-    at === undefined
-      ? "Changed: since last export (none yet)"
-      : `Changed: since last export (${new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})`;
-}
 
 // ------------------------------------------------------------------------------------------------------- export delta
 
@@ -803,115 +749,6 @@ async function findDelta(): Promise<void> {
   renderDelta();
 }
 
-/** Shows, for each package, what changed after that package's last successful import (from the database upgrade records). */
-async function applyLastImportFilter(note: HTMLElement): Promise<void> {
-  $("export-tree").replaceChildren(loadingLine("Reading the import history…"));
-  await new Promise<void>((resolve) => setTimeout(resolve, 30));
-  const imports = listLastImports();
-  if (imports === null) throw new Error("No frame of the tab could read the import history.");
-  if ("error" in imports) {
-    changed = undefined;
-    renderTree();
-    throw new Error(`Reading the import history failed: ${imports.error}`);
-  }
-  const times: Record<string, number> = {};
-  for (const name of packageNames) if (imports.byPackage[name] !== undefined) times[name] = imports.byPackage[name];
-  const imported = Object.keys(times).length;
-  if (imported === 0) {
-    changed = undefined;
-    note.hidden = false;
-    note.textContent = "No package has an import record (database upgrade) on this server yet.";
-    renderTree();
-    return;
-  }
-  $("export-tree").replaceChildren(loadingLine("Finding changed items…"));
-  await new Promise<void>((resolve) => setTimeout(resolve, 30));
-  const answer = listChangedElements(times);
-  if (answer === null) throw new Error("No frame of the tab could read the changed items.");
-  if ("error" in answer) {
-    changed = undefined;
-    renderTree();
-    throw new Error(`Finding the changed items failed: ${answer.error}`);
-  }
-  const byPackage = new Map<string, PackageElement[]>();
-  const seen = new Set<string>();
-  for (const hit of answer.changed) {
-    const key = `${hit.package}|${hit.type}:${hit.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const list = byPackage.get(hit.package) ?? [];
-    list.push({ type: hit.type, id: hit.id, name: hit.name });
-    byPackage.set(hit.package, list);
-  }
-  changed = byPackage;
-  note.hidden = false;
-  note.textContent =
-    seen.size === 0
-      ? `Nothing changed in the ${imported} imported package${imported === 1 ? "" : "s"} since their last import.`
-      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${byPackage.size} package${byPackage.size === 1 ? "" : "s"} changed since each package's last import (${imported} package${imported === 1 ? "" : "s"} have an import record; the others are not shown). Tick packages to export just those items.`;
-  log(`Changed since last import: ${seen.size} items in ${byPackage.size} of ${imported} imported packages.`);
-  for (const line of answer.notes) log(line);
-  renderTree();
-}
-
-/** Reads "Changed since" and shows only the packages and items changed after it (or everything again for "any time"). */
-async function applyChangedFilter(): Promise<void> {
-  const choice = $<HTMLSelectElement>("export-changed").value;
-  const since = $<HTMLInputElement>("export-since");
-  const note = $("export-changed-note");
-  since.hidden = choice !== "custom";
-  selection.packages.clear();
-  selection.items.clear();
-  if (choice === "") {
-    changed = undefined;
-    note.hidden = true;
-    renderTree();
-    return;
-  }
-  if (choice === "last-import") return applyLastImportFilter(note);
-  const sinceMs =
-    choice === "custom"
-      ? new Date(since.value).getTime()
-      : choice === "last-export"
-        ? (readLastExport(needEnvironment()) ?? Number.NaN)
-        : Date.now() - Number(choice);
-  if (Number.isNaN(sinceMs)) {
-    changed = undefined;
-    note.hidden = false;
-    note.textContent = choice === "last-export" ? "No export has been recorded for this environment yet. Export once, then this shows what changed after it." : "Pick the date and time to look from.";
-    renderTree();
-    return;
-  }
-  $("export-tree").replaceChildren(loadingLine("Finding changed items…"));
-  await new Promise<void>((resolve) => setTimeout(resolve, 30));
-  const answer = listChangedElements(sinceMs);
-  if (answer === null) throw new Error("No frame of the tab could read the changed items.");
-  if ("error" in answer) {
-    changed = undefined;
-    renderTree();
-    throw new Error(`Finding the changed items failed: ${answer.error}`);
-  }
-  const byPackage = new Map<string, PackageElement[]>();
-  const seen = new Set<string>();
-  for (const hit of answer.changed) {
-    const key = `${hit.package}|${hit.type}:${hit.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const list = byPackage.get(hit.package) ?? [];
-    list.push({ type: hit.type, id: hit.id, name: hit.name });
-    byPackage.set(hit.package, list);
-  }
-  changed = byPackage;
-  note.hidden = false;
-  note.textContent =
-    answer.changed.length === 0
-      ? `Nothing in any package changed since ${answer.cutoff.replace("T", " ")} (your time).`
-      : `${seen.size} item${seen.size === 1 ? "" : "s"} in ${byPackage.size} package${byPackage.size === 1 ? "" : "s"} changed since ${answer.cutoff.replace("T", " ")} (your time). Tick packages to export just those items.`;
-  log(`Changed since ${answer.cutoff}: ${seen.size} items in ${byPackage.size} packages.`);
-  for (const line of answer.notes) log(line);
-  renderTree();
-}
-
 async function readPackageList(env: Environment): Promise<void> {
   $("export-tree").replaceChildren(loadingLine("Loading packages…"));
   // let the browser paint the message before the (possibly long) read starts
@@ -929,10 +766,6 @@ async function readPackageList(env: Environment): Promise<void> {
   deltaSelection.items.clear();
   deltaSearched = false;
   renderDelta();
-  changed = undefined;
-  $<HTMLSelectElement>("export-changed").value = "";
-  $("export-since").hidden = true;
-  $("export-changed-note").hidden = true;
   renderTree();
   log(`${packageNames.length} packages on the server.`);
 }
@@ -951,7 +784,6 @@ async function connect(): Promise<void> {
   const same = environment !== undefined && environment.url === env.url && environment.database === env.database && packageNames.length > 0;
   environment = env;
   showEnvironment(env);
-  showLastExport(env);
   log(`Found the Aras client: ${env.url}, database ${env.database}.`);
   $("work").hidden = false;
   if (!same) await readPackageList(env);
@@ -1141,7 +973,6 @@ async function exportRun(signal: AbortSignal, everything: boolean, source: Expor
     if (target === undefined || !(await allowed(target, "readwrite"))) target = await chooseExportFolder();
   }
 
-  const startedAt = Date.now();
   const request = await exportRequest(everything, source.chosen);
 
   await withSession(env, async (worker, session) => {
@@ -1173,8 +1004,6 @@ async function exportRun(signal: AbortSignal, everything: boolean, source: Expor
     } else {
       log("The export produced no files.");
     }
-    if (result.summary.result === "success") rememberLastExport(env, startedAt);
-    else log("The export had errors, so it is not remembered as the last export.");
   });
 }
 
@@ -1569,9 +1398,6 @@ export function start(shadow: ShadowRoot): PanelApi {
       void searchItems(text);
     }, 250);
   };
-  const onChangedChange = (): void => void run("Finding changed items", applyChangedFilter, { clear: false });
-  $("export-changed").addEventListener("change", onChangedChange);
-  $("export-since").addEventListener("change", onChangedChange);
   $("export-filter").addEventListener("input", onSearchChange);
   $("export-scope").addEventListener("change", onSearchChange);
   $("export-none").addEventListener("click", () => {
@@ -1590,12 +1416,7 @@ export function start(shadow: ShadowRoot): PanelApi {
   $<HTMLInputElement>("select-all").addEventListener("change", (event) => {
     const on = (event.target as HTMLInputElement).checked;
     for (const name of shownPackages()) {
-      if (changed !== undefined) {
-        for (const element of changed.get(name) ?? []) {
-          if (on) selection.items.set(elementKey(element), element);
-          else selection.items.delete(elementKey(element));
-        }
-      } else if (on) selection.packages.add(name);
+      if (on) selection.packages.add(name);
       else selection.packages.delete(name);
     }
     renderTree();
